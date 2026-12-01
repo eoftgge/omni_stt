@@ -19,7 +19,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "registry"] }
 tracing-appender = "0.2.5"
 toml = "1.1.4"
-egui-toast = "0.22.0"
+egui-toast = "0.23.0"
 cpal = "0.18.2"
 bytemuck = "1.25.2"
 embed_plist = "1.2.2"
