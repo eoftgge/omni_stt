@@ -158,9 +158,7 @@ impl MappableAvailableDevices {
     /// the other sources down with it.
     pub fn resolve(&self, sources: &[AudioSource]) -> Vec<AvailableDevice> {
         if !sources.iter().any(AudioSource::is_native) {
-            return AvailableDevice::from_host(&self.0, DeviceKind::Output)
-                .into_iter()
-                .collect();
+            return self.default_source().into_iter().collect();
         }
 
         sources
@@ -174,6 +172,24 @@ impl MappableAvailableDevices {
                 found
             })
             .collect()
+    }
+
+    fn default_source(&self) -> Option<AvailableDevice> {
+        // On Windows (WASAPI) an output device can be opened directly as a
+        // loopback input stream. On Linux (ALSA), `build_input_stream` fails on
+        // output devices, so prefer a PulseAudio/PipeWire monitor source if
+        // present and fall back to the default input device.
+        #[cfg(target_os = "linux")]
+        {
+            self.iter(DeviceKind::Input)
+                .find(|d| d.name().to_ascii_lowercase().contains("monitor"))
+                .cloned()
+                .or_else(|| AvailableDevice::from_host(&self.0, DeviceKind::Input))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            AvailableDevice::from_host(&self.0, DeviceKind::Output)
+        }
     }
 
     pub fn iter(&self, kind: DeviceKind) -> impl Iterator<Item = &AvailableDevice> {

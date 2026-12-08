@@ -27,12 +27,18 @@ pub enum OmniSttErrors {
     API(usize, String),
     #[error("Provider error: {0}\nStopping audio...")]
     App(#[from] PipelineError),
+    #[cfg(not(target_os = "linux"))]
     #[error("Tray icon error: {0}")]
     Tray(#[from] tray_icon::Error),
+    #[cfg(not(target_os = "linux"))]
     #[error("Invalid tray icon image: {0}")]
     TrayIcon(#[from] tray_icon::BadIcon),
+    #[cfg(not(target_os = "linux"))]
     #[error("Invalid tray icon menu: {0}")]
     TrayMenu(#[from] tray_icon::menu::Error),
+    #[cfg(target_os = "linux")]
+    #[error("Tray icon error: {0}")]
+    Tray(String),
     #[error("Key storage error: {0}")]
     KeyStore(#[from] keyring::Error),
     #[error("Audio device is not found")]

@@ -233,6 +233,7 @@ fn summary(settings: &SettingsApp, devices: &MappableAvailableDevices) -> String
         .filter(|source| source.is_native())
         .collect();
     let audio = match native.as_slice() {
+        [] if cfg!(target_os = "linux") => "default input".to_owned(),
         [] => "default speakers".to_owned(),
         [one] => devices.get(one.kind, &one.id).map_or_else(
             || "a disconnected device".to_owned(),

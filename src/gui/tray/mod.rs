@@ -1,7 +1,11 @@
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 pub mod pump;
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(not(target_os = "linux"))]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, channel};
 #[cfg(target_os = "windows")]
 use std::sync::{
     Arc,
@@ -9,9 +13,14 @@ use std::sync::{
 };
 
 use eframe::egui::{Context, IconData};
+#[cfg(target_os = "linux")]
+use tokio::sync::mpsc::UnboundedSender;
+#[cfg(not(target_os = "linux"))]
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+#[cfg(not(target_os = "linux"))]
 use crate::TOOLTIP;
 use crate::errors::OmniSttErrors;
 
@@ -24,10 +33,11 @@ pub enum TrayAction {
     Quit,
 }
 
-fn start_label(running: bool) -> &'static str {
+pub(crate) fn start_label(running: bool) -> &'static str {
     if running { "Restart" } else { "Start" }
 }
 
+#[cfg(not(target_os = "linux"))]
 struct Tray {
     icon: TrayIcon,
     ids: [(MenuId, TrayAction); 3],
@@ -39,9 +49,11 @@ pub struct AppTray {
     /// The tray thread's id once its menu exists, 0 before.
     #[cfg(target_os = "windows")]
     tray_thread: Arc<AtomicU32>,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    running_tx: UnboundedSender<bool>,
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     _icon: Option<TrayIcon>,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     start_item: Option<MenuItem>,
     /// What the Start item currently says, so it is only changed on a change.
     running: bool,
@@ -63,7 +75,19 @@ impl AppTray {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    pub fn spawn(icon: IconData, ctx: Context) -> Self {
+        let (tx, events) = channel();
+        let running_tx = linux::spawn(icon, ctx, tx);
+        Self {
+            events,
+            running_tx,
+            running: false,
+            tray_failed: false,
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     pub fn spawn(icon: IconData, ctx: Context) -> Self {
         let (tx, events) = channel();
 
@@ -103,7 +127,11 @@ impl AppTray {
                 return;
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.running_tx.send(running);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         if let Some(item) = &self.start_item {
             item.set_text(start_label(running));
         }
@@ -145,6 +173,7 @@ fn tray_main(
     pump::run(|running| start.set_text(start_label(running)));
 }
 
+#[cfg(not(target_os = "linux"))]
 fn build_tray(icon: IconData) -> Result<Tray, OmniSttErrors> {
     let image = Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
 
@@ -172,6 +201,7 @@ fn build_tray(icon: IconData) -> Result<Tray, OmniSttErrors> {
     Ok(Tray { icon, ids, start })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn forward_menu_events(
     ids: [(MenuId, TrayAction); 3],
     ctx: Context,

@@ -22,9 +22,7 @@ include = ["THIRD-PARTY-NOTICES.md"]
 
 [dist.dependencies.apt]
 libasound2-dev = "*"
-libgtk-3-dev = "*"
-libayatana-appindicator3-dev = "*"
-libxdo-dev = "*"
+libudev-dev = "*"
 pkg-config = "*"
 mingw-w64 = { stage = ["build"] }
 llvm = { stage = ["build"] }
