@@ -39,7 +39,8 @@ jobs:
           sudo apt-get install -y \
             libasound2-dev \
             pkg-config \
-            libudev-dev
+            libudev-dev \
+            libxcb1-dev
 
       # The release bump has to touch Info.plist by hand, and the macOS build
       # embeds whatever version it holds.

@@ -134,7 +134,7 @@ below the threshold, so a pause mid-sentence does not cut the phrase in half.
 ## Building from source
 
 Needs the [Rust toolchain](https://rust-lang.org/tools/install/). Linux also
-needs ALSA and libudev development packages, see the `apt` list in
+needs ALSA, XCB and libudev development packages, see the `apt` list in
 `.github/workflows/rust.yml` for the exact names.
 
 ```commandline
