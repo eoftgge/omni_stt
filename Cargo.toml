@@ -22,7 +22,6 @@ toml = "1.1.4"
 egui-toast = "0.22.0"
 cpal = "0.18.2"
 bytemuck = "1.25.2"
-embed_plist = "1.2.2"
 async-trait = "0.1.92"
 tokio-util = "0.7.19"
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
@@ -42,6 +41,9 @@ tray-icon = "0.26.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+embed_plist = "1.2.2"
 
 [build-dependencies]
 winres = "0.1.12"

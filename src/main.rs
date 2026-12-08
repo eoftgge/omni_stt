@@ -13,7 +13,7 @@ use omni_stt::logger::setup_tracing;
 use omni_stt::settings::{SettingsManager, logging_settings};
 use omni_stt::subtitles::transcript;
 use omni_stt::{APP_ID, CONFIG_PATH, ICON_BYTES, SETTINGS_WINDOW_SIZE, TOOLTIP};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
@@ -81,16 +81,70 @@ fn select_adapter(
 }
 
 /// Config, logs and transcripts are relative paths. Anchor them to the
-/// program's own folder, so a shortcut with another "Start in", a terminal
-/// opened elsewhere or autostart (which starts in System32) all find the same
-/// omni.toml. `cargo run` keeps the project root, where the dev config lives.
-fn anchor_to_exe_dir() {
+/// program's own folder when it is writable (portable installs, shortcuts,
+/// autostart from System32). If the binary lives in a read-only system
+/// directory (e.g. `/usr/local/bin` or `/Applications`), fall back to the
+/// per-user application data directory. `cargo run` keeps the project root.
+fn anchor_to_data_dir() {
     if std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
         return;
     }
     let exe = std::env::current_exe().ok();
-    if let Some(dir) = exe.as_deref().and_then(Path::parent) {
+    if let Some(dir) = exe.as_deref().and_then(Path::parent)
+        && is_writable_dir(dir)
+    {
         let _ = std::env::set_current_dir(dir);
+        return;
+    }
+
+    if let Some(data_dir) = user_data_dir()
+        && std::fs::create_dir_all(&data_dir).is_ok()
+    {
+        let _ = std::env::set_current_dir(&data_dir);
+    }
+}
+
+fn is_writable_dir(dir: &Path) -> bool {
+    let probe = dir.join(format!(".omni_stt_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn user_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(|base| PathBuf::from(base).join(APP_ID))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join(APP_ID)
+        })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
+            .map(|base| base.join(APP_ID))
     }
 }
 
@@ -167,7 +221,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     embed_plist::embed_info_plist!("../Info.plist");
 
-    anchor_to_exe_dir();
+    anchor_to_data_dir();
     // Must precede the runtime: reading the local UTC offset only works while
     // the process is still single-threaded. See `transcript::init_local_offset`.
     transcript::init_local_offset();

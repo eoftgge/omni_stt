@@ -11,7 +11,7 @@ use appearance::ui_section_appearance;
 use audio::ui_section_audio;
 use general::ui_section_general;
 use position::ui_section_position;
-use provider::ui_section_provider;
+use provider::{FilePicker, ui_section_provider};
 
 use crate::audio::device::MappableAvailableDevices;
 use crate::gui::monitor::Monitor;
@@ -50,6 +50,7 @@ impl Tab {
 pub struct SettingsScreen {
     pub devices: MappableAvailableDevices,
     pub vosk_probe: VoskProbe,
+    pub file_picker: FilePicker,
     pub monitors: Vec<Monitor>,
     pub tab: Tab,
 }
@@ -59,6 +60,7 @@ impl SettingsScreen {
         Self {
             devices: MappableAvailableDevices::from_default_host(),
             vosk_probe: VoskProbe::default(),
+            file_picker: FilePicker::default(),
             monitors: Monitor::list(),
             tab: Tab::default(),
         }
@@ -106,6 +108,7 @@ pub fn show_settings_window(
                         &mut settings.provider,
                         key_storage,
                         &mut screen.vosk_probe,
+                        &mut screen.file_picker,
                     ),
                     Tab::Sources => ui_section_audio(ui, &mut settings.audio, &mut screen.devices),
                     Tab::Subtitles => {

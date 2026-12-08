@@ -2,11 +2,13 @@ use image::{ImageFormat, open};
 use std::env;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target = env::var("TARGET").unwrap_or_default();
     let host = env::var("HOST").unwrap_or_default();
 
     if target_os == "windows" {
+        println!("cargo:rerun-if-changed=assets/icon.png");
         let img = open("assets/icon.png").expect("Couldn't open icon.png");
         let out_dir = env::var("OUT_DIR").unwrap();
         let ico_path = std::path::PathBuf::from(&out_dir).join("icon.ico");
@@ -46,8 +48,6 @@ fn main() {
         }
 
         res.compile().expect("Failed to compile resource");
-    } else if target_os == "macos" {
-        println!("cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,Info.plist");
     }
 }
 
@@ -81,7 +81,7 @@ fn find_llvm_tool(tool: &str) -> Option<String> {
         return Some(tool.to_string());
     }
 
-    for version in (10u32..=18).rev() {
+    for version in (10u32..=25).rev() {
         let candidate = format!("{tool}-{version}");
         if command_exists(&candidate) {
             return Some(candidate);

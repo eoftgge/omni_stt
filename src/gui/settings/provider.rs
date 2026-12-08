@@ -2,16 +2,70 @@ use super::layout::{label, row, section, settings_grid};
 use crate::settings::KeyStorage;
 use crate::settings::languages::LanguageHint;
 use crate::settings::provider::{ProviderType, SettingsProvider, SonioxSettings, VoskSettings};
-use crate::stt::adapters::vosk::probe::VoskProbe;
-use eframe::egui::{self, Checkbox, Color32, ComboBox, RichText, TextEdit, Ui};
+use crate::stt::adapters::vosk::probe::{ProbeStatus, VoskProbe};
+use eframe::egui::{self, Checkbox, Color32, ComboBox, Context, RichText, TextEdit, Ui};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+use tokio::sync::oneshot;
+
+#[derive(Clone, Copy)]
+enum PickTarget {
+    VoskModel,
+    VoskLibrary,
+}
+
+#[derive(Default)]
+pub struct FilePicker {
+    pending: Option<(PickTarget, oneshot::Receiver<Option<PathBuf>>)>,
+}
+
+impl FilePicker {
+    fn start(&mut self, target: PickTarget, ctx: Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let handle = match target {
+                PickTarget::VoskModel => rfd::AsyncFileDialog::new().pick_folder().await,
+                PickTarget::VoskLibrary => rfd::AsyncFileDialog::new().pick_file().await,
+            };
+            let _ = tx.send(handle.map(|h| h.path().to_path_buf()));
+            ctx.request_repaint();
+        });
+        self.pending = Some((target, rx));
+    }
+
+    fn poll(&mut self, vosk: &mut VoskSettings) {
+        let Some((target, rx)) = &mut self.pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(picked)) => {
+                match target {
+                    PickTarget::VoskModel => vosk.model_path = picked,
+                    PickTarget::VoskLibrary => vosk.library_path = picked,
+                }
+                self.pending = None;
+            }
+            Ok(None) | Err(oneshot::error::TryRecvError::Closed) => {
+                self.pending = None;
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.pending.is_some()
+    }
+}
 
 pub(super) fn ui_section_provider(
     ui: &mut Ui,
     settings_provider: &mut SettingsProvider,
     key_storage: &KeyStorage,
     vosk_probe: &mut VoskProbe,
+    file_picker: &mut FilePicker,
 ) {
     section(ui, None, |ui| {
         ui.horizontal(|ui| {
@@ -33,7 +87,9 @@ pub(super) fn ui_section_provider(
             ProviderType::Soniox => {
                 ui_soniox_settings(ui, &mut settings_provider.soniox, key_storage)
             }
-            ProviderType::Vosk => ui_vosk_settings(ui, &mut settings_provider.vosk, vosk_probe),
+            ProviderType::Vosk => {
+                ui_vosk_settings(ui, &mut settings_provider.vosk, vosk_probe, file_picker)
+            }
         }
     });
 }
@@ -95,7 +151,15 @@ fn ui_soniox_settings(ui: &mut Ui, soniox: &mut SonioxSettings, key_storage: &Ke
     });
 }
 
-fn ui_vosk_settings(ui: &mut Ui, vosk: &mut VoskSettings, probe: &mut VoskProbe) {
+fn ui_vosk_settings(
+    ui: &mut Ui,
+    vosk: &mut VoskSettings,
+    probe: &mut VoskProbe,
+    file_picker: &mut FilePicker,
+) {
+    file_picker.poll(vosk);
+    let busy = file_picker.is_busy();
+
     settings_grid("vosk_grid").show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             label(ui, "Model:");
@@ -110,12 +174,11 @@ fn ui_vosk_settings(ui: &mut Ui, vosk: &mut VoskSettings, probe: &mut VoskProbe)
                     vosk.model_path = PathBuf::from(path);
                 }
                 if ui
-                    .button("📂")
+                    .add_enabled(!busy, egui::Button::new("📂"))
                     .on_hover_text("Pick the model folder")
                     .clicked()
-                    && let Some(picked) = rfd::FileDialog::new().pick_folder()
                 {
-                    vosk.model_path = picked;
+                    file_picker.start(PickTarget::VoskModel, ui.ctx().clone());
                 }
             });
             ui_model_hint(ui, &vosk.model_path);
@@ -138,13 +201,19 @@ fn ui_vosk_settings(ui: &mut Ui, vosk: &mut VoskSettings, probe: &mut VoskProbe)
                 {
                     vosk.library_path = PathBuf::from(path);
                 }
-                if ui.button("📂").on_hover_text("Pick libvosk").clicked()
-                    && let Some(picked) = rfd::FileDialog::new().pick_file()
+                if ui
+                    .add_enabled(!busy, egui::Button::new("📂"))
+                    .on_hover_text("Pick libvosk")
+                    .clicked()
                 {
-                    vosk.library_path = picked;
+                    file_picker.start(PickTarget::VoskLibrary, ui.ctx().clone());
                 }
             });
-            ui_library_hint(ui, probe.check(&vosk.library_path));
+            let ctx = ui.ctx().clone();
+            ui_library_hint(
+                ui,
+                probe.check(&vosk.library_path, move || ctx.request_repaint()),
+            );
         });
         ui.end_row();
     });
@@ -247,12 +316,15 @@ fn ui_model_hint(ui: &mut Ui, path: &Path) {
     }
 }
 
-fn ui_library_hint(ui: &mut Ui, status: &Result<(), String>) {
+fn ui_library_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
     match status {
-        Ok(()) => {
+        ProbeStatus::Checking => {
+            ui.label(RichText::new("Checking libvosk...").small().weak());
+        }
+        ProbeStatus::Ready(Ok(())) => {
             ui.label(RichText::new("✔ libvosk found").small().weak());
         }
-        Err(reason) => {
+        ProbeStatus::Ready(Err(reason)) => {
             ui.label(
                 RichText::new("⚠ libvosk not found")
                     .small()

@@ -8,6 +8,7 @@ use crate::settings::ui::SettingsUI;
 use crate::subtitles::store::TranscriptionStore;
 use eframe::egui::{Context, Pos2, ViewportCommand, Visuals, WindowLevel};
 use std::time::{Duration, Instant};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// How often a running overlay looks at the screens. Listing them is a few
 /// system calls, and a switch to or from a projector takes Windows a second or
@@ -110,6 +111,7 @@ pub enum AppState {
     Settings,
     Loading {
         rx: tokio::sync::oneshot::Receiver<Result<Pipeline, OmniSttErrors>>,
+        _cancel: DropGuard,
     },
     Overlay(Pipeline),
 }
@@ -165,15 +167,26 @@ impl StateManager {
                     return Err(OmniSttErrors::NotFoundAudioDevice);
                 }
 
+                let cancel = CancellationToken::new();
+                let load_cancel = cancel.clone();
+
                 tokio::spawn(async move {
-                    let result = Pipeline::start(&settings, devices_to_open, move || {
-                        ctx_for_service.request_repaint()
-                    })
-                    .await;
-                    let _ = tx.send(result);
+                    tokio::select! {
+                        _ = load_cancel.cancelled() => {
+                            tracing::info!("Pipeline loading cancelled");
+                        }
+                        result = Pipeline::start(&settings, devices_to_open, move || {
+                            ctx_for_service.request_repaint()
+                        }) => {
+                            let _ = tx.send(result);
+                        }
+                    }
                 });
 
-                self.app_state = AppState::Loading { rx };
+                self.app_state = AppState::Loading {
+                    rx,
+                    _cancel: cancel.drop_guard(),
+                };
                 ctx.request_repaint();
             }
         }
@@ -185,7 +198,7 @@ impl StateManager {
         ctx: &Context,
         settings: &SettingsUI,
     ) -> Result<LoadingOutcome, OmniSttErrors> {
-        let AppState::Loading { rx } = &mut self.app_state else {
+        let AppState::Loading { rx, .. } = &mut self.app_state else {
             return Ok(LoadingOutcome::Idle);
         };
 

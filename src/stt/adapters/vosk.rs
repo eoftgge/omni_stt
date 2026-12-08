@@ -12,6 +12,7 @@ use crate::stt::backend::{SttBackend, SttSession};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
@@ -28,6 +29,7 @@ fn run_recognition_loop(
     model: Arc<Model>,
     mut audio_rx: Receiver<Vec<i16>>,
     event_tx: Sender<PipelineEvent>,
+    cancelled: Arc<AtomicBool>,
 ) {
     let mut recognizer = match Recognizer::new(model, 16000.0) {
         Ok(r) => r,
@@ -38,12 +40,19 @@ fn run_recognition_loop(
     };
 
     while let Some(chunk) = audio_rx.blocking_recv() {
+        if cancelled.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(event) = process_chunk(&mut recognizer, &chunk) else {
             continue;
         };
         if event_tx.blocking_send(event).is_err() {
-            break;
+            return;
         }
+    }
+
+    if cancelled.load(Ordering::Relaxed) {
+        return;
     }
 
     if let Some(parsed) = parse::<VoskText>(&recognizer.final_result()) {
@@ -120,15 +129,30 @@ impl SttBackend for VoskBackend {
 
         let (audio_tx, audio_rx) = channel::<Vec<i16>>(100);
         let (event_tx, event_rx) = channel::<PipelineEvent>(100);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
 
-        tokio::task::spawn_blocking(move || run_recognition_loop(model, audio_rx, event_tx));
-        Ok(Box::new(VoskSession { audio_tx, event_rx }))
+        tokio::task::spawn_blocking(move || {
+            run_recognition_loop(model, audio_rx, event_tx, worker_cancelled)
+        });
+        Ok(Box::new(VoskSession {
+            audio_tx,
+            event_rx,
+            cancelled,
+        }))
     }
 }
 
 pub struct VoskSession {
     pub(super) audio_tx: Sender<Vec<i16>>,
     pub(super) event_rx: Receiver<PipelineEvent>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for VoskSession {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
