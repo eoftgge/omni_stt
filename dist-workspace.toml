@@ -27,3 +27,6 @@ libxcb1-dev = "*"
 pkg-config = "*"
 mingw-w64 = { stage = ["build"] }
 llvm = { stage = ["build"] }
+
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-latest"
