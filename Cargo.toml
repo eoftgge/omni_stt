@@ -12,6 +12,8 @@ tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = "1.0.150"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+# WebSocket TLS support does not enable a rustls crypto provider.
+rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
 tokio = { version = "1.53.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 futures-util = "0.3.34"
 eframe = { version = "0.36.1", features = ["wgpu", "default_fonts", "x11", "wayland"] }

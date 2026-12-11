@@ -1,5 +1,28 @@
 use super::*;
 
+#[tokio::test]
+async fn soniox_connection_starts_a_tls_handshake() {
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("wss://{}", listener.local_addr().unwrap());
+    let receive_client_hello = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let content_type = socket.read_u8().await.unwrap();
+        assert_eq!(content_type, 22, "expected a TLS handshake record");
+    };
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(SonioxConnection::connect(url), receive_client_hello)
+    })
+    .await
+    .expect("TLS handshake did not reach the loopback listener");
+
+    assert!(result.is_err(), "the listener closed before completing TLS");
+}
+
 fn tok(text: &str, is_final: bool, speaker: Option<&str>) -> SonioxTranscriptionToken {
     SonioxTranscriptionToken {
         text: text.to_owned(),
