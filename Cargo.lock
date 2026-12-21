@@ -2616,7 +2616,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b76d3d67eb285f611b14654cd097f52eb7e83acc2b59913147f8ac695b61149"
 dependencies = [
  "gtk-sys",
- "libloading 0.9.0",
+ "libloading 0.9.1",
 ]
 
 [[package]]
@@ -3498,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "omni_stt"
-version = "5.9.0"
+version = "5.10.0"
 dependencies = [
  "async-trait",
  "bytemuck",
