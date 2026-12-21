@@ -169,6 +169,7 @@ fn ui_bottom_panel(
             ui.add(egui::Label::new(RichText::new(summary).small().color(theme::LABEL)).truncate());
             ui.add_space(6.0);
             ui.columns(2, |cols| {
+                let has_unsaved = settings_manager.is_unsaved_changes();
                 let save_button = Button::new(RichText::new("Save").strong())
                     .min_size(vec2(0.0, 40.0))
                     .fill(theme::HOVER);
@@ -176,7 +177,7 @@ fn ui_bottom_panel(
                     .min_size(vec2(0.0, 40.0))
                     .fill(theme::ACCENT);
                 cols[0].vertical_centered_justified(|ui| {
-                    if ui.add(save_button).clicked() {
+                    if ui.add_enabled(has_unsaved, save_button).clicked() {
                         save(settings_manager, toasts);
                     }
                 });
@@ -202,7 +203,9 @@ pub(crate) fn start(
     toasts: &mut Toasts,
     tray_failed: bool,
 ) {
-    save(settings_manager, toasts);
+    if settings_manager.is_unsaved_changes() {
+        save(settings_manager, toasts);
+    }
 
     if tray_failed {
         toasts.warn(

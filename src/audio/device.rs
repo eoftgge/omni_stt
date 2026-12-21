@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::str::FromStr;
 
 /// One entry of the user's selection, as it is stored in `omni.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct AudioSource {
     pub kind: DeviceKind,
     pub id: SettingDeviceId,
@@ -27,7 +27,7 @@ impl AudioSource {
 /// through a loopback, an input device is an ordinary microphone. The kind
 /// decides only two things: which config the device is asked for, and which
 /// of the host's two lists it came from.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     #[default]
@@ -63,7 +63,7 @@ pub struct AvailableDevice {
 /// stick between Windows and a Mac holds ids from both. Ids from the other
 /// system are kept as text: they never match a device here, and are written
 /// back untouched, so they work again once the stick is back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SettingDeviceId {
     Native(DeviceId),
     Foreign(String),

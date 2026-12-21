@@ -23,7 +23,54 @@ fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     result
 }
 
-pub fn logging_settings(path: &str) -> SettingsGeneral {
+fn recover_from_broken(
+    path: impl AsRef<Path>,
+    buffer: &mut [u8],
+    err: toml::de::Error,
+) -> SettingsApp {
+    let path = path.as_ref();
+    let backup = path.with_extension("toml.bak");
+    match std::fs::write(&backup, buffer) {
+        Ok(_) => tracing::error!(
+            "Config at {} is malformed: {}. Backed up to {} (may contain a plaintext API key) and continuing with defaults.",
+            path.display(),
+            err,
+            backup.display()
+        ),
+        Err(write_err) => tracing::error!(
+            "Config at {} is malformed: {}. Could not back up ({}); leaving file untouched.",
+            path.display(),
+            err,
+            write_err
+        ),
+    }
+
+    SettingsApp::default()
+}
+
+fn get_settings_or_default(path: impl AsRef<Path>) -> Result<SettingsApp, OmniSttErrors> {
+    let path: &Path = path.as_ref();
+    match std::fs::read(path) {
+        Ok(mut buf) => match toml::from_slice(&buf) {
+            Ok(s) => Ok(s),
+            Err(err) => Ok(recover_from_broken(path, &mut buf, err)),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let settings = SettingsApp::default();
+            if let Ok(content) = toml::to_string_pretty(&settings) {
+                let _ = std::fs::write(path, content);
+            }
+            tracing::info!("Config isn't found. Created a new file {:?}", path);
+            Ok(settings)
+        }
+        Err(e) => {
+            tracing::error!("Failed to read config at {:?}: {}", path, e);
+            Ok(SettingsApp::default())
+        }
+    }
+}
+
+pub fn logging_settings(path: impl AsRef<Path>) -> SettingsGeneral {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|content| toml::from_str::<SettingsApp>(&content).ok())
@@ -35,30 +82,13 @@ pub struct SettingsManager {
     pub(crate) key_storage: KeyStorage,
     pub settings: SettingsApp,
     path: PathBuf,
+    saved_settings: SettingsApp,
 }
 
 impl SettingsManager {
-    pub fn new(path: &str) -> Self {
-        let path = PathBuf::from(path);
-
-        let mut settings = match std::fs::read_to_string(&path) {
-            Ok(content) => match toml::from_str::<SettingsApp>(&content) {
-                Ok(settings) => settings,
-                Err(e) => Self::recover_from_broken(&path, &content, e),
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let settings = SettingsApp::default();
-                if let Ok(content) = toml::to_string_pretty(&settings) {
-                    let _ = std::fs::write(&path, content);
-                }
-                settings
-            }
-            Err(e) => {
-                tracing::error!("Failed to read config at {}: {}", path.display(), e);
-                SettingsApp::default()
-            }
-        };
-
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref().to_path_buf();
+        let mut settings = get_settings_or_default(&path).unwrap_or_default();
         let file_key = std::mem::take(&mut settings.provider.soniox.api_key);
         let stored = keystore::load();
         let key_storage = match &stored {
@@ -81,10 +111,12 @@ impl SettingsManager {
             _ => file_key,
         };
 
-        let manager = Self {
+        let saved_settings = settings.clone();
+        let mut manager = Self {
             path,
             settings,
             key_storage,
+            saved_settings,
         };
 
         if migrate {
@@ -104,7 +136,11 @@ impl SettingsManager {
         &self.key_storage
     }
 
-    pub fn save(&self) -> Result<(), OmniSttErrors> {
+    pub fn is_unsaved_changes(&self) -> bool {
+        self.settings != self.saved_settings
+    }
+
+    pub fn save(&mut self) -> Result<(), OmniSttErrors> {
         let mut to_write = self.settings.clone();
 
         match self.key_storage {
@@ -126,6 +162,7 @@ impl SettingsManager {
         }
 
         write_atomic(&self.path, &toml::to_string_pretty(&to_write)?)?;
+        self.saved_settings = self.settings.clone();
         Ok(())
     }
 
@@ -138,25 +175,5 @@ impl SettingsManager {
             );
             let _ = std::fs::remove_file(&backup);
         }
-    }
-
-    fn recover_from_broken(path: &Path, content: &str, err: toml::de::Error) -> SettingsApp {
-        let backup = path.with_extension("toml.bak");
-        match std::fs::write(&backup, content) {
-            Ok(_) => tracing::error!(
-                "Config at {} is malformed: {}. Backed up to {} (may contain a plaintext API key) and continuing with defaults.",
-                path.display(),
-                err,
-                backup.display()
-            ),
-            Err(write_err) => tracing::error!(
-                "Config at {} is malformed: {}. Could not back up ({}); leaving file untouched.",
-                path.display(),
-                err,
-                write_err
-            ),
-        }
-
-        SettingsApp::default()
     }
 }

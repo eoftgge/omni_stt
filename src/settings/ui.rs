@@ -1,12 +1,14 @@
 use crate::settings::anchor::Anchor;
+use crate::utils::deserialize_pair_as_i32;
 use eframe::egui::{Align2, Color32, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 #[serde(default)]
 pub struct SettingsUI {
     pub(crate) max_blocks: usize,
-    pub(crate) offset: (f32, f32),
+    #[serde(deserialize_with = "deserialize_pair_as_i32")]
+    pub(crate) offset: (i32, i32),
     pub(crate) anchor: Anchor,
     pub(crate) font_size: usize,
     pub(crate) background_color: [u8; 4],
@@ -26,7 +28,7 @@ impl Default for SettingsUI {
     fn default() -> Self {
         Self {
             enable_high_priority: true,
-            offset: (0.0, -30.0),
+            offset: (0, -30),
             anchor: Anchor::CenterBottom,
             font_size: 21,
             background_color: Self::DEFAULT_BACKGROUND_COLOR,
@@ -51,6 +53,9 @@ impl SettingsUI {
     }
 
     pub fn get_anchor(&self) -> (Align2, Vec2) {
-        (self.anchor.align(), vec2(self.offset.0, self.offset.1))
+        (
+            self.anchor.align(),
+            vec2(self.offset.0 as f32, self.offset.1 as f32),
+        )
     }
 }

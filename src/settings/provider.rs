@@ -3,7 +3,7 @@ use crate::settings::languages::LanguageHint;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Default, Deserialize, Serialize, Clone)]
+#[derive(Default, Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 #[serde(default)]
 pub struct SettingsProvider {
     pub(crate) active_type: ProviderType,
@@ -11,14 +11,14 @@ pub struct SettingsProvider {
     pub(crate) vosk: VoskSettings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
 pub enum ProviderType {
     #[default]
     Soniox,
     Vosk,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(default)]
 pub struct SonioxSettings {
     pub(crate) language_hints: Vec<LanguageHint>,
@@ -32,7 +32,7 @@ pub struct SonioxSettings {
     pub(crate) store_key_in_file: bool,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(default)]
 pub struct VoskSettings {
     pub(crate) model_path: PathBuf,

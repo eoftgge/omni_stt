@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tracing::Level;
 
-#[derive(Eq, PartialEq, Deserialize, Serialize, Clone)]
+#[derive(Eq, PartialEq, Deserialize, Serialize, Clone, Hash)]
 #[serde(default)]
 pub struct SettingsGeneral {
     pub(crate) level: TracingLevel,
@@ -25,7 +25,7 @@ impl SettingsGeneral {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum TracingLevel {
     Error,

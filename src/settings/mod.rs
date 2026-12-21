@@ -19,7 +19,7 @@ pub use ui::SettingsUI;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize, Clone)]
+#[derive(Default, Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 #[serde(default)]
 pub struct SettingsApp {
     pub general: SettingsGeneral,

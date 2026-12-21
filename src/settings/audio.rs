@@ -1,7 +1,7 @@
 use crate::audio::device::AudioSource;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 #[serde(default)]
 pub struct SettingsAudio {
     pub(crate) sources: Vec<AudioSource>,

@@ -2,7 +2,7 @@ use eframe::egui::Align2;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
 pub enum Anchor {
     LeftTop = 0,
     CenterTop = 1,
@@ -57,18 +57,18 @@ impl Anchor {
         }
     }
 
-    pub fn default_offset(self) -> (f32, f32) {
-        const PAD: f32 = 30.0;
+    pub fn default_offset(self) -> (i32, i32) {
+        const PAD: i32 = 30;
 
         let x = match self {
             Self::LeftTop | Self::LeftCenter | Self::LeftBottom => PAD,
             Self::RightTop | Self::RightCenter | Self::RightBottom => -PAD,
-            _ => 0.0,
+            _ => 0,
         };
         let y = match self {
             Self::LeftTop | Self::CenterTop | Self::RightTop => PAD,
             Self::LeftBottom | Self::CenterBottom | Self::RightBottom => -PAD,
-            _ => 0.0,
+            _ => 0,
         };
 
         (x, y)
