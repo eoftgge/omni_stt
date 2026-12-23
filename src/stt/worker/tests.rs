@@ -227,3 +227,52 @@ async fn losing_audio_during_an_outage_does_not_wait_out_the_retries() {
     assert!(worker.run().await.is_ok());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+struct CountingSession(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+#[async_trait]
+impl SttSession for CountingSession {
+    async fn send(&mut self, _audio: &[u8]) -> Result<(), PipelineError> {
+        Ok(())
+    }
+
+    async fn recv_event(&mut self) -> Result<PipelineEvent, PipelineError> {
+        std::future::pending().await
+    }
+
+    async fn finalize(&mut self) -> Result<(), PipelineError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn each_phrase_is_settled_once_after_a_real_pause() {
+    let (tx_audio, rx_audio) = tokio::sync::mpsc::channel(64);
+    let (tx_recycle, _rx_recycle) = tokio::sync::mpsc::channel(64);
+    let (tx_event, _rx_event) = tokio::sync::mpsc::channel(16);
+    let mut worker = GenericSttWorker::new(
+        rx_audio,
+        tx_recycle,
+        tx_event,
+        0,
+        100,
+        Box::new(UnusedBackend),
+    );
+
+    let long = FINALIZE_SILENCE_CHUNKS * 2;
+    // A pause too short to count, then two that do.
+    for silence in [FINALIZE_SILENCE_CHUNKS - 1, long, long] {
+        tx_audio.send(vec![1000; 8]).await.unwrap();
+        for _ in 0..silence {
+            tx_audio.send(vec![0; 8]).await.unwrap();
+        }
+    }
+    drop(tx_audio);
+
+    let count = std::sync::Arc::default();
+    let mut session: Box<dyn SttSession> = Box::new(CountingSession(std::sync::Arc::clone(&count)));
+    worker.run_session_loop(&mut session).await;
+
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
+}

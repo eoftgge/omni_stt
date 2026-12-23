@@ -33,6 +33,13 @@ const RECONNECT_TAIL: Duration = Duration::from_secs(2);
 const RECONNECT_TAIL_CHUNKS: usize =
     (RECONNECT_TAIL.as_millis() / CHUNK_PERIOD.as_millis()) as usize;
 
+/// Silence before the provider is told to settle the phrase, however short the
+/// hangover is set. Soniox loses accuracy when asked mid-sentence, and may drop
+/// a client that asks too often.
+const FINALIZE_SILENCE: Duration = Duration::from_secs(1);
+const FINALIZE_SILENCE_CHUNKS: usize =
+    (FINALIZE_SILENCE.as_millis() / CHUNK_PERIOD.as_millis()) as usize;
+
 pub struct GenericSttWorker {
     rx_audio: Receiver<AudioSample>,
     tx_recycle: Sender<AudioSample>,
@@ -126,6 +133,9 @@ impl GenericSttWorker {
 
     async fn run_session_loop(&mut self, session: &mut Box<dyn SttSession>) -> StreamAction {
         let mut hangover_counter = 0;
+        let mut silent_chunks = 0;
+        // The backlog has already gone out by now.
+        let mut unsettled = true;
         let mut transcribed = false;
         let mut next_ping = tokio::time::Instant::now() + PING_INTERVAL;
         let idle_timeout = session.idle_timeout();
@@ -135,15 +145,24 @@ impl GenericSttWorker {
             tokio::select! {
                 audio_opt = self.rx_audio.recv() => {
                     let Some(mut buffer) = audio_opt else { return StreamAction::AudioEnded; };
-                    if !is_silent(&buffer, self.vad_threshold) {
+                    let silent = is_silent(&buffer, self.vad_threshold);
+                    silent_chunks = if silent { silent_chunks + 1 } else { 0 };
+                    if !silent {
                         hangover_counter = self.hangover_chunks_limit;
                     } else if hangover_counter > 0 {
                         hangover_counter = hangover_counter.saturating_sub(1);
                     } else {
                         buffer.clear();
                         let _ = self.tx_recycle.send(buffer).await;
+                        if unsettled && silent_chunks >= FINALIZE_SILENCE_CHUNKS {
+                            unsettled = false;
+                            if session.finalize().await.is_err() {
+                                return StreamAction::Reconnect { transcribed };
+                            }
+                        }
                         continue;
                     }
+                    unsettled = true;
 
                     let slice = bytemuck::cast_slice(&buffer);
                     let res = session.send(slice).await;

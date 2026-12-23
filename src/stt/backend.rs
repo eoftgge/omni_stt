@@ -15,6 +15,13 @@ pub trait SttSession: Send {
         Ok(())
     }
 
+    /// The speaker has gone quiet and no audio follows for now: settle whatever
+    /// is still interim. A provider that never hears silence cannot tell on its
+    /// own that the phrase is over.
+    async fn finalize(&mut self) -> Result<(), PipelineError> {
+        Ok(())
+    }
+
     fn idle_timeout(&self) -> Option<Duration> {
         None
     }

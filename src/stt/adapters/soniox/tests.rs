@@ -200,3 +200,20 @@ fn an_empty_balance_is_fatal_wherever_it_is_reported() {
     assert!(!classify_connect_error(handshake).is_reconnect());
     assert!(!api_error(r#"{"error_code":402,"error_message":"No balance"}"#).is_reconnect());
 }
+
+#[test]
+fn the_finalized_marker_is_not_shown() {
+    let mut q = VecDeque::new();
+    push_token_events(
+        vec![tok("конец.", true, Some("1")), tok("<fin>", true, None)],
+        &mut q,
+    );
+
+    assert_eq!(
+        seen_events(&mut q),
+        vec![
+            Seen::Final(Some("1".into()), "конец.".into()),
+            Seen::Interim(vec![]),
+        ]
+    );
+}

@@ -25,6 +25,9 @@ const ERROR_CODES_RECONNECT: &[usize] = &[408, 413, 429, 500, 502, 503];
 const STREAM_TOO_LONG: &str = "Audio is too long";
 const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
 const MODEL: &str = "stt-rt-v6";
+const FINALIZE: &str = r#"{"type":"finalize"}"#;
+/// Comes back as a token once `FINALIZE` is done. Not something anyone said.
+const FINALIZED_MARKER: &str = "<fin>";
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -59,7 +62,8 @@ fn push_token_events(tokens: Vec<SonioxTranscriptionToken>, queue: &mut VecDeque
     let mut current_speaker = None;
 
     for token in tokens {
-        if token.translation_status.as_deref() == Some("original") {
+        if token.translation_status.as_deref() == Some("original") || token.text == FINALIZED_MARKER
+        {
             continue;
         }
 
@@ -232,6 +236,14 @@ impl SttSession for SonioxSession {
     async fn keepalive(&mut self) -> Result<(), PipelineError> {
         self.writer
             .send_ping()
+            .await
+            .map_err(|_| PipelineError::ConnectionLost)
+    }
+
+    async fn finalize(&mut self) -> Result<(), PipelineError> {
+        tracing::debug!("Speech has ended, asking for final tokens");
+        self.writer
+            .send_text(FINALIZE)
             .await
             .map_err(|_| PipelineError::ConnectionLost)
     }
