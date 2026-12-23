@@ -9,8 +9,6 @@ pub enum OmniSttErrors {
     WebSocket(#[from] tungstenite::Error),
     #[error("Server connection lost (Heartbeat failed)")]
     ConnectionLost,
-    #[error("Output device is not found")]
-    NotFoundOutputDevice,
     #[error("Failed to parse JSON: {0}")]
     JsonParse(#[from] serde_json::Error),
     #[error("Failed to serialize configuration: {0}")]
@@ -23,8 +21,6 @@ pub enum OmniSttErrors {
     Io(#[from] std::io::Error),
     #[error("Internal application error: {0}")]
     Internal(String),
-    #[error("API error {0}: {1}\nStopping audio...")]
-    API(usize, String),
     #[error("Provider error: {0}\nStopping audio...")]
     App(#[from] PipelineError),
     #[cfg(not(target_os = "linux"))]
@@ -43,10 +39,4 @@ pub enum OmniSttErrors {
     KeyStore(#[from] keyring::Error),
     #[error("Audio device is not found")]
     NotFoundAudioDevice,
-}
-
-impl From<&str> for OmniSttErrors {
-    fn from(s: &str) -> Self {
-        OmniSttErrors::Internal(s.to_string())
-    }
 }
