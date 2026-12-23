@@ -188,3 +188,24 @@ fn taken(store: &mut TranscriptionStore) -> Vec<(Option<String>, String)> {
         .map(|b| (b.speaker, b.text))
         .collect()
 }
+
+#[test]
+fn an_unconfirmed_phrase_still_reaches_the_log() {
+    let mut store = TranscriptionStore::new(8);
+    store.update(data("Привет,", Some("1")));
+    store.update_interim(vec![
+        data(" как дела?", Some("1")),
+        data("Нормально", Some("2")),
+    ]);
+
+    store.finish();
+    store.finish();
+
+    assert_eq!(
+        taken(&mut store),
+        vec![
+            (Some("1".into()), "Привет, как дела?".into()),
+            (Some("2".into()), "Нормально".into()),
+        ]
+    );
+}
