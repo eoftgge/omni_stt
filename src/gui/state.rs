@@ -1,19 +1,30 @@
+#[cfg(test)]
+mod tests;
+
 use crate::SETTINGS_WINDOW_SIZE;
-use crate::audio::device::MappableAvailableDevices;
+use crate::audio::device::{AvailableDevice, MappableAvailableDevices};
 use crate::errors::OmniSttErrors;
+use crate::event::StopReason;
 use crate::gui::monitor;
+use crate::gui::tray::TrayStatus;
 use crate::pipeline::Pipeline;
 use crate::settings::SettingsApp;
 use crate::settings::ui::SettingsUI;
+use crate::stt::worker::backoff;
 use crate::subtitles::store::TranscriptionStore;
 use eframe::egui::{Context, Pos2, ViewportCommand, Visuals, WindowLevel};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// How often a running overlay looks at the screens. Listing them is a few
 /// system calls, and a switch to or from a projector takes Windows a second or
 /// two anyway.
 const SCREEN_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// A pipeline that ran this long was healthy, so the next audio loss is a new
+/// one and waits from the shortest delay again.
+const STABLE_RUN: Duration = Duration::from_secs(30);
 
 /// Windows keeps a per-window GDI redirection surface alongside the real
 /// composition, and resizing a layered window from small-and-opaque to
@@ -32,6 +43,7 @@ fn apply_overlay_window(
     if hide_during_restyle {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
+    unminimize(ctx);
 
     let origin = settings
         .monitor
@@ -74,7 +86,16 @@ fn relocate_overlay_window(ctx: &Context, settings: &SettingsUI, hide_during_res
     }
 }
 
+/// Started or opened from the tray, the window may be minimized, and nothing
+/// else brings it back.
+fn unminimize(ctx: &Context) {
+    if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    }
+}
+
 fn apply_settings_window(ctx: &Context) {
+    unminimize(ctx);
     ctx.send_viewport_cmd(ViewportCommand::Transparent(false));
     ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
     ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
@@ -93,6 +114,8 @@ pub struct StateManager {
     /// The screens as the running overlay last saw them.
     screens: Option<monitor::Screens>,
     next_screen_check: Instant,
+    /// Restarts in a row since audio last worked; 0 while nothing is wrong.
+    audio_attempts: u32,
 }
 
 pub enum LoadingOutcome {
@@ -109,11 +132,75 @@ pub enum PendingState {
 
 pub enum AppState {
     Settings,
-    Loading {
-        rx: tokio::sync::oneshot::Receiver<Result<Pipeline, OmniSttErrors>>,
-        _cancel: DropGuard,
+    Loading(Loading),
+    Overlay(Overlay),
+}
+
+/// What is behind the overlay window. Whatever happens to the pipeline, the
+/// window stays as it is: someone is watching a film or giving a talk under it,
+/// and a settings window popping up would be worse than missing subtitles.
+pub enum Overlay {
+    Running {
+        pipeline: Pipeline,
+        since: Instant,
+        /// Came back by itself, so it does not announce itself on screen.
+        resumed: bool,
     },
-    Overlay(Pipeline),
+    /// No audio to capture. Tried again at `retry_at`, for as long as it takes:
+    /// headphones may come back in an hour.
+    WaitingForAudio {
+        retry_at: Instant,
+    },
+    Restarting(Loading),
+    /// Restarting would fail the same way, so it is left to the user.
+    Stopped,
+}
+
+/// A pipeline starting in the background; dropping it cancels the start.
+pub struct Loading {
+    rx: oneshot::Receiver<Result<Pipeline, OmniSttErrors>>,
+    _cancel: DropGuard,
+}
+
+impl Loading {
+    fn spawn(ctx: &Context, settings: &SettingsApp, devices: Vec<AvailableDevice>) -> Self {
+        let (tx, rx) = oneshot::channel();
+        let cancel = CancellationToken::new();
+        let load_cancel = cancel.clone();
+        let settings = settings.clone();
+        let ctx = ctx.clone();
+
+        tokio::spawn(async move {
+            let ctx_for_events = ctx.clone();
+            tokio::select! {
+                _ = load_cancel.cancelled() => {
+                    tracing::info!("Pipeline loading cancelled");
+                }
+                result = Pipeline::start(&settings, devices, move || {
+                    ctx_for_events.request_repaint()
+                }) => {
+                    let _ = tx.send(result);
+                    ctx.request_repaint();
+                }
+            }
+        });
+
+        Self {
+            rx,
+            _cancel: cancel.drop_guard(),
+        }
+    }
+
+    /// `None` while still loading.
+    fn poll(&mut self) -> Option<Result<Pipeline, OmniSttErrors>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            Err(oneshot::error::TryRecvError::Closed) => Some(Err(OmniSttErrors::Internal(
+                "Model loading task failed".into(),
+            ))),
+        }
+    }
 }
 
 impl StateManager {
@@ -125,6 +212,7 @@ impl StateManager {
             settings_origin: None,
             screens: None,
             next_screen_check: Instant::now(),
+            audio_attempts: 0,
         }
     }
 
@@ -156,37 +244,20 @@ impl StateManager {
             }
             PendingState::Overlay => {
                 store.resize(settings.ui.max_blocks);
+                self.audio_attempts = 0;
 
-                let ctx = ctx.clone();
-                let (tx, rx) = tokio::sync::oneshot::channel();
+                // A restart from the tray: the window is already in place.
+                if matches!(self.app_state, AppState::Overlay(_)) {
+                    self.restart(ctx, settings, devices);
+                    return Ok(());
+                }
 
-                let settings = settings.clone();
-                let ctx_for_service = ctx.clone();
                 let devices_to_open = devices.resolve(&settings.audio.sources);
                 if devices_to_open.is_empty() {
                     return Err(OmniSttErrors::NotFoundAudioDevice);
                 }
 
-                let cancel = CancellationToken::new();
-                let load_cancel = cancel.clone();
-
-                tokio::spawn(async move {
-                    tokio::select! {
-                        _ = load_cancel.cancelled() => {
-                            tracing::info!("Pipeline loading cancelled");
-                        }
-                        result = Pipeline::start(&settings, devices_to_open, move || {
-                            ctx_for_service.request_repaint()
-                        }) => {
-                            let _ = tx.send(result);
-                        }
-                    }
-                });
-
-                self.app_state = AppState::Loading {
-                    rx,
-                    _cancel: cancel.drop_guard(),
-                };
+                self.app_state = AppState::Loading(Loading::spawn(ctx, settings, devices_to_open));
                 ctx.request_repaint();
             }
         }
@@ -198,33 +269,119 @@ impl StateManager {
         ctx: &Context,
         settings: &SettingsUI,
     ) -> Result<LoadingOutcome, OmniSttErrors> {
-        let AppState::Loading { rx, .. } = &mut self.app_state else {
+        let AppState::Loading(loading) = &mut self.app_state else {
             return Ok(LoadingOutcome::Idle);
         };
 
-        match rx.try_recv() {
-            Ok(Ok(service)) => {
-                let origin = apply_overlay_window(ctx, settings, self.hide_during_restyle);
-                // A restart from the tray passes through here again. Keep the
-                // first origin, the one that is actually the settings window's.
-                self.settings_origin = self.settings_origin.or(origin);
+        match loading.poll() {
+            Some(Ok(pipeline)) => {
+                self.settings_origin =
+                    apply_overlay_window(ctx, settings, self.hide_during_restyle);
                 self.screens = monitor::Screens::current();
                 self.next_screen_check = Instant::now() + SCREEN_CHECK_INTERVAL;
-                self.app_state = AppState::Overlay(service);
+                self.app_state = AppState::Overlay(self.running(pipeline));
                 Ok(LoadingOutcome::Ready)
             }
-            Ok(Err(e)) => {
+            Some(Err(e)) => {
                 self.switch(PendingState::Settings);
                 Err(e)
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+            None => {
                 ctx.request_repaint();
                 Ok(LoadingOutcome::Pending)
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                self.switch(PendingState::Settings);
-                Err(OmniSttErrors::Internal("Model loading task failed".into()))
+        }
+    }
+
+    /// Takes in the pipeline's last event. The pipeline is dropped here, which
+    /// also releases the microphone.
+    pub fn pipeline_stopped(&mut self, ctx: &Context, reason: &StopReason) {
+        let AppState::Overlay(overlay) = &self.app_state else {
+            return;
+        };
+        if matches!(overlay, Overlay::Running { since, .. } if since.elapsed() >= STABLE_RUN) {
+            self.audio_attempts = 0;
+        }
+
+        self.app_state = AppState::Overlay(match reason {
+            StopReason::AudioEnded => self.wait_for_audio(),
+            StopReason::Failed(_) => Overlay::Stopped,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Brings the audio back when its time comes. An error means the overlay
+    /// has stopped for good and the user should hear about it once.
+    pub fn poll_overlay(
+        &mut self,
+        ctx: &Context,
+        settings: &SettingsApp,
+        devices: &mut MappableAvailableDevices,
+    ) -> Result<(), OmniSttErrors> {
+        let AppState::Overlay(overlay) = &mut self.app_state else {
+            return Ok(());
+        };
+
+        match overlay {
+            Overlay::Running { .. } | Overlay::Stopped => Ok(()),
+            Overlay::WaitingForAudio { retry_at } => {
+                let left = retry_at.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    self.restart(ctx, settings, devices);
+                } else {
+                    ctx.request_repaint_after(left);
+                }
+                Ok(())
             }
+            Overlay::Restarting(loading) => {
+                let Some(result) = loading.poll() else {
+                    return Ok(());
+                };
+                let (next, outcome) = match result {
+                    Ok(pipeline) => (self.running(pipeline), Ok(())),
+                    Err(e @ (OmniSttErrors::Audio(_) | OmniSttErrors::NotFoundAudioDevice)) => {
+                        tracing::warn!("Audio is still unavailable: {e}");
+                        (self.wait_for_audio(), Ok(()))
+                    }
+                    Err(e) => (Overlay::Stopped, Err(e)),
+                };
+                self.app_state = AppState::Overlay(next);
+                ctx.request_repaint();
+                outcome
+            }
+        }
+    }
+
+    fn restart(
+        &mut self,
+        ctx: &Context,
+        settings: &SettingsApp,
+        devices: &mut MappableAvailableDevices,
+    ) {
+        devices.refresh();
+        let found = devices.resolve(&settings.audio.sources);
+        self.app_state = AppState::Overlay(if found.is_empty() {
+            self.wait_for_audio()
+        } else {
+            Overlay::Restarting(Loading::spawn(ctx, settings, found))
+        });
+        ctx.request_repaint();
+    }
+
+    fn running(&self, pipeline: Pipeline) -> Overlay {
+        Overlay::Running {
+            pipeline,
+            since: Instant::now(),
+            resumed: self.audio_attempts > 0,
+        }
+    }
+
+    fn wait_for_audio(&mut self) -> Overlay {
+        self.audio_attempts = self.audio_attempts.saturating_add(1);
+        let delay = backoff(self.audio_attempts);
+        tracing::info!("No audio, trying again in {delay:?}");
+        Overlay::WaitingForAudio {
+            retry_at: Instant::now() + delay,
         }
     }
 
@@ -255,6 +412,15 @@ impl StateManager {
         if self.screens.replace(current).is_some() {
             tracing::info!("Screens changed, moving the overlay");
             relocate_overlay_window(ctx, settings, self.hide_during_restyle);
+        }
+    }
+
+    pub fn tray_status(&self) -> TrayStatus {
+        match &self.app_state {
+            AppState::Settings => TrayStatus::Settings,
+            AppState::Overlay(Overlay::WaitingForAudio { .. }) => TrayStatus::NoAudio,
+            AppState::Overlay(Overlay::Stopped) => TrayStatus::Stopped,
+            AppState::Loading(_) | AppState::Overlay(_) => TrayStatus::Running,
         }
     }
 

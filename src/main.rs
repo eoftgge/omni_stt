@@ -4,6 +4,7 @@ use eframe::egui::{IconData, ViewportBuilder};
 use eframe::egui_wgpu::WgpuSetup;
 use eframe::icon_data::from_png_bytes;
 use eframe::{WgpuConfiguration, wgpu};
+use omni_stt::crash;
 use omni_stt::errors::OmniSttErrors;
 use omni_stt::gui::app::SubtitlesApp;
 use omni_stt::gui::fonts::setup_custom_fonts;
@@ -157,6 +158,20 @@ fn run() -> Result<(), OmniSttErrors> {
     let settings_manager = SettingsManager::new(CONFIG_PATH);
     let mut wgpu_configuration = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(ref mut setup) = wgpu_configuration.wgpu_setup {
+        // By default wgpu also brings up Vulkan and GL, and their drivers stay
+        // loaded for the whole session, tens of megabytes for nothing. DX12 is
+        // on every Windows this runs on, and `relaunch_with_other_backends` covers
+        // the rest. `WGPU_BACKEND=vulkan` still overrides.
+        if cfg!(windows) && wgpu::Backends::from_env().is_none() {
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        }
+        // The default hint reserves GPU memory in blocks of 64 to 256 MB,
+        // sized for games; a few lines of text never fill the first one.
+        let describe_device = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..describe_device(adapter)
+        });
         // A DXGI swapchain made from the HWND is always opaque; one made from a
         // DirectComposition visual is not, on any GPU. The environment variable
         // `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` still switches back.
@@ -207,14 +222,37 @@ fn run() -> Result<(), OmniSttErrors> {
             let tray = AppTray::spawn(tray_icon, ctx);
             let app =
                 SubtitlesApp::new(settings_manager, tracing_control, tray, hide_during_restyle);
+            crash::mark_started();
             Ok(Box::new(app))
         }),
     );
     if let Err(e) = res {
         tracing::error!("err: {}", e);
+        if !crash::has_started() && relaunch_with_other_backends() {
+            return Ok(());
+        }
+        return Err(OmniSttErrors::Internal(e.to_string()));
     }
 
     Ok(())
+}
+
+/// Starts the program again on Vulkan or GL after DX12, the only backend tried
+/// on Windows, has failed. A new process, because by now the settings and the
+/// tray have been handed to the window that never opened. The variable it is
+/// started with also keeps it from doing this a second time.
+fn relaunch_with_other_backends() -> bool {
+    if !cfg!(windows) || wgpu::Backends::from_env().is_some() {
+        return false;
+    }
+    tracing::warn!("DX12 failed, starting again on Vulkan or GL");
+    std::env::current_exe()
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .env("WGPU_BACKEND", "vulkan,gl")
+                .spawn()
+        })
+        .is_ok()
 }
 
 fn main() {
@@ -222,6 +260,7 @@ fn main() {
     embed_plist::embed_info_plist!("../Info.plist");
 
     anchor_to_data_dir();
+    crash::install_panic_hook();
     // Must precede the runtime: reading the local UTC offset only works while
     // the process is still single-threaded. See `transcript::init_local_offset`.
     transcript::init_local_offset();
@@ -230,6 +269,7 @@ fn main() {
 
     if let Err(err) = run() {
         eprintln!("OmniSTT {:?}", err);
+        crash::report(&err.to_string());
         std::process::exit(1);
     }
 }

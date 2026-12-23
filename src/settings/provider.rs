@@ -43,7 +43,7 @@ impl Default for SonioxSettings {
     fn default() -> Self {
         Self {
             language_hints: vec![LanguageHint::default()],
-            context: String::from("some kind context"),
+            context: String::new(),
             api_key: Secret(String::new()),
             target_language: LanguageHint::default(),
             enable_translate: false,

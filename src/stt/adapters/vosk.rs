@@ -28,13 +28,13 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
 fn run_recognition_loop(
     model: Arc<Model>,
     mut audio_rx: Receiver<Vec<i16>>,
-    event_tx: Sender<PipelineEvent>,
+    event_tx: Sender<Result<PipelineEvent, PipelineError>>,
     cancelled: Arc<AtomicBool>,
 ) {
     let mut recognizer = match Recognizer::new(model, 16000.0) {
         Ok(r) => r,
         Err(e) => {
-            let _ = event_tx.blocking_send(PipelineEvent::Error(PipelineError::FatalAPIError(e)));
+            let _ = event_tx.blocking_send(Err(PipelineError::FatalAPIError(e)));
             return;
         }
     };
@@ -46,7 +46,7 @@ fn run_recognition_loop(
         let Some(event) = process_chunk(&mut recognizer, &chunk) else {
             continue;
         };
-        if event_tx.blocking_send(event).is_err() {
+        if event_tx.blocking_send(Ok(event)).is_err() {
             return;
         }
     }
@@ -58,10 +58,10 @@ fn run_recognition_loop(
     if let Some(parsed) = parse::<VoskText>(&recognizer.final_result()) {
         let text = parsed.text.trim();
         if !text.is_empty() {
-            let _ = event_tx.blocking_send(PipelineEvent::Transcript(TranscriptData {
+            let _ = event_tx.blocking_send(Ok(PipelineEvent::Transcript(TranscriptData {
                 text: format!("{text} "),
                 speaker: None,
-            }));
+            })));
         }
     }
 }
@@ -128,7 +128,7 @@ impl SttBackend for VoskBackend {
         let model = Arc::clone(&self.model);
 
         let (audio_tx, audio_rx) = channel::<Vec<i16>>(100);
-        let (event_tx, event_rx) = channel::<PipelineEvent>(100);
+        let (event_tx, event_rx) = channel(100);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
 
@@ -145,7 +145,7 @@ impl SttBackend for VoskBackend {
 
 pub struct VoskSession {
     pub(super) audio_tx: Sender<Vec<i16>>,
-    pub(super) event_rx: Receiver<PipelineEvent>,
+    pub(super) event_rx: Receiver<Result<PipelineEvent, PipelineError>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -166,9 +166,10 @@ impl SttSession for VoskSession {
     }
 
     async fn recv_event(&mut self) -> Result<PipelineEvent, PipelineError> {
-        self.event_rx
-            .recv()
-            .await
-            .ok_or_else(|| PipelineError::FatalAPIError("Vosk event channel closed".into()))
+        self.event_rx.recv().await.unwrap_or_else(|| {
+            Err(PipelineError::FatalAPIError(
+                "Vosk event channel closed".into(),
+            ))
+        })
     }
 }

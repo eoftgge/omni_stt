@@ -11,6 +11,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Receiver, Sender};
 
 use crate::audio::resample::AudioConverter;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Samples per chunk handed downstream.
@@ -53,6 +55,7 @@ impl AudioSession {
         tx_audio: Sender<AudioSample>,
         mut rx_recycle: Receiver<AudioSample>,
         tx_event: Sender<PipelineEvent>,
+        lost: Arc<AtomicBool>,
     ) -> Result<Self, OmniSttErrors> {
         let block_len = converter.max_block_len();
         let mut accumulator = Vec::with_capacity(CHUNK_CAPACITY);
@@ -95,7 +98,7 @@ impl AudioSession {
                     }
                 }
             },
-            audio_error_callback(tx_event),
+            audio_error_callback(tx_event, lost),
             None,
         )?;
 
@@ -108,9 +111,16 @@ impl AudioSession {
 }
 
 /// cpal calls this from the audio thread and never restarts the stream
-/// afterwards, so a single error ends the session. The latch keeps a backend
+/// afterwards, so a single error ends the capture. The latch keeps a backend
 /// that reports repeatedly from stacking toasts on the user.
-fn audio_error_callback(tx_event: Sender<PipelineEvent>) -> impl FnMut(Error) + Send + 'static {
+///
+/// `lost` tells the mixer, which cannot rely on the channel closing: when the
+/// default device changes, WASAPI reports it and goes on capturing the old one,
+/// by then usually silent.
+fn audio_error_callback(
+    tx_event: Sender<PipelineEvent>,
+    lost: Arc<AtomicBool>,
+) -> impl FnMut(Error) + Send + 'static {
     let mut reported = false;
 
     move |err| {
@@ -126,9 +136,11 @@ fn audio_error_callback(tx_event: Sender<PipelineEvent>) -> impl FnMut(Error) + 
             return;
         }
         reported = true;
+        lost.store(true, Ordering::Relaxed);
 
         let text = match err.kind() {
             ErrorKind::DeviceNotAvailable => "Audio device disconnected".to_string(),
+            ErrorKind::StreamInvalidated => "Audio device changed".to_string(),
             _ => format!("Audio capture failed: {err}"),
         };
 
@@ -136,9 +148,13 @@ fn audio_error_callback(tx_event: Sender<PipelineEvent>) -> impl FnMut(Error) + 
     }
 }
 
-/// A dropped or doubled buffer is a hiccup, not a broken stream: the backend
-/// keeps delivering audio afterwards, only a few milliseconds are lost. Listed
-/// explicitly, so anything we have not seen before is still treated as fatal.
+/// Errors after which the backend keeps delivering audio: a dropped or doubled
+/// buffer, a stream that has already followed the new default device (macOS), a
+/// refused thread priority. Listed explicitly, so anything we have not seen
+/// before is still treated as fatal.
 fn is_transient(err: &Error) -> bool {
-    matches!(err.kind(), ErrorKind::Xrun)
+    matches!(
+        err.kind(),
+        ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+    )
 }

@@ -6,10 +6,22 @@ pub enum PipelineEvent {
     Transcript(TranscriptData),
     Interim(Vec<TranscriptData>),
     Warning(String),
-    Error(PipelineError),
-    /// The capture stream died mid-session. cpal does not restart it, so this
-    /// ends the session: no audio will ever reach the worker again.
+    /// One capture died mid-session and cpal will not bring it back. The others,
+    /// if there are any, keep going.
     AudioLost(String),
+    /// Always the last event: nothing more will be recognised until the
+    /// pipeline is started again.
+    Stopped(StopReason),
+}
+
+#[derive(Debug)]
+pub enum StopReason {
+    /// Every capture has ended. Worth starting again: a device was unplugged
+    /// or the default one changed.
+    AudioEnded,
+    /// Starting again would most likely fail the same way: a wrong key, no
+    /// balance, or every attempt to reconnect used up.
+    Failed(PipelineError),
 }
 
 #[derive(Debug, Error)]

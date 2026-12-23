@@ -1,13 +1,15 @@
 use crate::audio;
 use crate::audio::device::AvailableDevice;
-use crate::audio::mixer::AudioMixer;
+use crate::audio::mixer::{AudioMixer, MixerInput};
 use crate::audio::resample::AudioConverter;
 use crate::audio::{AudioSample, AudioSession};
 use crate::errors::OmniSttErrors;
-use crate::event::PipelineEvent;
+use crate::event::{PipelineEvent, StopReason};
 use crate::settings::SettingsApp;
 use crate::stt::factory::create_stt_backend;
 use crate::stt::worker::GenericSttWorker;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -75,14 +77,20 @@ impl Pipeline {
                 let _ = tx_recycle_source.try_send(Vec::with_capacity(audio::CHUNK_CAPACITY));
             }
 
+            let lost = Arc::new(AtomicBool::new(false));
             sessions.push(open_capture(
                 device,
                 target_peak,
                 tx_capture,
                 rx_recycle_source,
                 tx_worker.clone(),
+                Arc::clone(&lost),
             )?);
-            inputs.push((rx_capture, tx_recycle_source));
+            inputs.push(MixerInput {
+                rx: rx_capture,
+                tx_recycle: tx_recycle_source,
+                lost,
+            });
         }
 
         tokio::spawn(AudioMixer::new(inputs, rx_recycle, tx_mixed).run());
@@ -104,10 +112,12 @@ impl Pipeline {
         tokio::spawn(async move {
             tokio::select! {
                 res = worker.run() => {
-                    if let Err(e) = res {
-                        tracing::error!("Worker error: {:?}", e);
-                        let _ = tx_worker.send(PipelineEvent::Error(e)).await;
-                    }
+                    let reason = match res {
+                        Ok(()) => StopReason::AudioEnded,
+                        Err(e) => StopReason::Failed(e),
+                    };
+                    tracing::warn!("Pipeline stopped: {reason:?}");
+                    let _ = tx_worker.send(PipelineEvent::Stopped(reason)).await;
                 }
                 _ = worker_cancel.cancelled() => {
                     tracing::info!("Worker cancelled gracefully via token");
@@ -147,6 +157,7 @@ fn open_capture(
     tx_audio: Sender<AudioSample>,
     rx_recycle: Receiver<AudioSample>,
     tx_event: Sender<PipelineEvent>,
+    lost: Arc<AtomicBool>,
 ) -> Result<AudioSession, OmniSttErrors> {
     let config = device.stream_config()?;
 
@@ -167,5 +178,6 @@ fn open_capture(
         tx_audio,
         rx_recycle,
         tx_event,
+        lost,
     )
 }

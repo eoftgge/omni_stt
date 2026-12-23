@@ -153,3 +153,67 @@ fn an_error_without_a_message_is_still_an_error() {
     let msg: SonioxTranscriptionMessage = serde_json::from_str(r#"{"error_code":503}"#).unwrap();
     assert!(matches!(msg, SonioxTranscriptionMessage::Error(_)));
 }
+
+fn api_error(json: &str) -> PipelineError {
+    match serde_json::from_str(json).unwrap() {
+        SonioxTranscriptionMessage::Error(e) => classify_api_error(e),
+        SonioxTranscriptionMessage::Response(_) => panic!("not parsed as an error: {json}"),
+    }
+}
+
+#[test]
+fn reaching_the_stream_limit_reconnects() {
+    let as_400 = api_error(r#"{"error_code":400,"error_message":"Audio is too long."}"#);
+    let as_413 = api_error(r#"{"error_code":413,"error_message":"Maximum duration reached"}"#);
+
+    assert!(as_400.is_reconnect());
+    assert!(as_413.is_reconnect());
+}
+
+#[test]
+fn a_bad_request_or_key_is_still_fatal() {
+    let request = api_error(r#"{"error_code":400,"error_message":"Invalid model."}"#);
+    let key = api_error(r#"{"error_code":401,"error_message":"Incorrect API key provided."}"#);
+
+    assert!(!request.is_reconnect());
+    assert!(!key.is_reconnect());
+}
+
+#[test]
+fn server_trouble_and_rate_limits_are_retried() {
+    for code in [429, 500, 503] {
+        let err = api_error(&format!(
+            r#"{{"error_code":{code},"error_message":"later"}}"#
+        ));
+        assert!(err.is_reconnect(), "{code} was fatal");
+    }
+}
+
+#[test]
+fn an_empty_balance_is_fatal_wherever_it_is_reported() {
+    let response = tungstenite::http::Response::builder()
+        .status(402)
+        .body(None)
+        .unwrap();
+    let handshake = OmniSttErrors::WebSocket(tungstenite::Error::Http(response.into()));
+
+    assert!(!classify_connect_error(handshake).is_reconnect());
+    assert!(!api_error(r#"{"error_code":402,"error_message":"No balance"}"#).is_reconnect());
+}
+
+#[test]
+fn the_finalized_marker_is_not_shown() {
+    let mut q = VecDeque::new();
+    push_token_events(
+        vec![tok("конец.", true, Some("1")), tok("<fin>", true, None)],
+        &mut q,
+    );
+
+    assert_eq!(
+        seen_events(&mut q),
+        vec![
+            Seen::Final(Some("1".into()), "конец.".into()),
+            Seen::Interim(vec![]),
+        ]
+    );
+}

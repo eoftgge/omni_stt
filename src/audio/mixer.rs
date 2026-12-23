@@ -1,5 +1,10 @@
+#[cfg(test)]
+mod tests;
+
 use crate::audio::{AudioSample, CHUNK_PERIOD, CHUNK_SAMPLES};
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::MissedTickBehavior;
@@ -13,9 +18,16 @@ use tokio::time::MissedTickBehavior;
 /// ever sees a continuous stream.
 const MAX_PENDING: usize = CHUNK_SAMPLES * 2;
 
+/// The mixer's end of one capture.
+pub struct MixerInput {
+    pub rx: Receiver<AudioSample>,
+    pub tx_recycle: Sender<AudioSample>,
+    /// Set once the capture has failed, whether or not `rx` ever closes.
+    pub lost: Arc<AtomicBool>,
+}
+
 struct Source {
-    rx: Receiver<AudioSample>,
-    tx_recycle: Sender<AudioSample>,
+    input: MixerInput,
     pending: VecDeque<i16>,
     closed: bool,
 }
@@ -36,15 +48,14 @@ pub struct AudioMixer {
 
 impl AudioMixer {
     pub fn new(
-        inputs: Vec<(Receiver<AudioSample>, Sender<AudioSample>)>,
+        inputs: Vec<MixerInput>,
         rx_recycle: Receiver<AudioSample>,
         tx_audio: Sender<AudioSample>,
     ) -> Self {
         let sources = inputs
             .into_iter()
-            .map(|(rx, tx_recycle)| Source {
-                rx,
-                tx_recycle,
+            .map(|input| Source {
+                input,
                 pending: VecDeque::with_capacity(MAX_PENDING),
                 closed: false,
             })
@@ -102,8 +113,9 @@ impl AudioMixer {
     /// has ended and there is no reason to keep ticking.
     fn drain_sources(&mut self) -> bool {
         for source in &mut self.sources {
+            let mut ended = source.input.lost.load(Ordering::Relaxed);
             loop {
-                match source.rx.try_recv() {
+                match source.input.rx.try_recv() {
                     Ok(mut buffer) => {
                         source.pending.extend(buffer.iter().copied());
                         while source.pending.len() > MAX_PENDING {
@@ -111,17 +123,18 @@ impl AudioMixer {
                         }
 
                         buffer.clear();
-                        let _ = source.tx_recycle.try_send(buffer);
+                        let _ = source.input.tx_recycle.try_send(buffer);
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        if !source.closed {
-                            tracing::info!("A capture source ended, the rest keep going");
-                            source.closed = true;
-                        }
+                        ended = true;
                         break;
                     }
                 }
+            }
+            if ended && !source.closed {
+                tracing::info!("A capture source ended, the rest keep going");
+                source.closed = true;
             }
         }
 

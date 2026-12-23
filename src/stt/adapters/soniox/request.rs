@@ -14,7 +14,9 @@ pub(crate) fn create_request(
         audio_format: "pcm_s16le",
         sample_rate: Some(16000),
         num_channels: Some(1),
-        context: Some(Arc::from(settings.context)),
+        context: Some(settings.context.trim())
+            .filter(|context| !context.is_empty())
+            .map(Arc::from),
         language_hints: Arc::from(settings.language_hints),
         enable_speaker_diarization: Some(settings.enable_speakers),
         ..Default::default()

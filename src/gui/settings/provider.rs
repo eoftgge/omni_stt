@@ -141,7 +141,9 @@ fn ui_soniox_settings(ui: &mut Ui, soniox: &mut SonioxSettings, key_storage: &Ke
         row(
             ui,
             "Context:",
-            TextEdit::multiline(&mut soniox.context).desired_rows(2),
+            TextEdit::multiline(&mut soniox.context)
+                .desired_rows(2)
+                .hint_text("Topic, names and terms to expect"),
         );
         row(
             ui,

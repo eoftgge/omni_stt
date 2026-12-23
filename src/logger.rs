@@ -1,13 +1,19 @@
+#[cfg(test)]
+mod tests;
+
 use crate::settings::general::{SettingsGeneral, TracingLevel};
 use std::io::Write;
 use std::sync::{Arc, RwLock};
 use tracing::Level;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{Registry, fmt, reload};
+
+/// One file a day, so about a week. Older ones are deleted when a file is opened.
+const MAX_LOG_FILES: usize = 7;
 
 pub const LEVELS: &[TracingLevel] = &[
     TracingLevel::Error,
@@ -26,16 +32,29 @@ enum Sink {
 struct SwappableWriter(Arc<RwLock<Sink>>);
 
 pub struct TracingControl {
-    level_handle: reload::Handle<LevelFilter, Registry>,
+    level_handle: reload::Handle<Targets, Registry>,
     sink: Arc<RwLock<Sink>>,
     guard: Option<WorkerGuard>,
     applied: SettingsGeneral,
+}
+
+/// The chosen level applies to this crate; dependencies never go below WARN.
+///
+/// Not only to keep the file readable. At TRACE tungstenite logs every frame it
+/// sends, and the first one to Soniox carries the API key, in a file the README
+/// asks people to attach to a public issue.
+fn level_filter(level: Level) -> Targets {
+    let level = LevelFilter::from_level(level);
+    Targets::new()
+        .with_target(env!("CARGO_CRATE_NAME"), level)
+        .with_default(level.min(LevelFilter::WARN))
 }
 
 fn file_sink() -> Result<(Sink, WorkerGuard), InitError> {
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("omni.log")
+        .max_log_files(MAX_LOG_FILES)
         .build("logs")?;
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
     Ok((Sink::File(non_blocking), guard))
@@ -54,7 +73,7 @@ fn make_sink(log_to_file: bool) -> (Sink, Option<WorkerGuard>, Option<InitError>
 pub fn setup_tracing(level: Level, log_to_file: bool, applied: SettingsGeneral) -> TracingControl {
     let (sink, guard, error) = make_sink(log_to_file);
     let sink = Arc::new(RwLock::new(sink));
-    let (level_layer, level_handle) = reload::Layer::new(LevelFilter::from_level(level));
+    let (level_layer, level_handle) = reload::Layer::new(level_filter(level));
 
     tracing_subscriber::registry()
         .with(level_layer)
@@ -96,7 +115,7 @@ impl TracingControl {
     pub fn apply(&mut self, general: &SettingsGeneral) {
         if let Err(e) = self
             .level_handle
-            .modify(|f| *f = LevelFilter::from_level(general.level()))
+            .modify(|f| *f = level_filter(general.level()))
         {
             tracing::error!("Failed to change log level: {e}");
         }

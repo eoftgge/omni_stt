@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod crash;
 pub mod errors;
 pub mod event;
 pub mod gui;

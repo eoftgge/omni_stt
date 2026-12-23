@@ -12,26 +12,45 @@ use tungstenite::{Bytes, Message};
 
 use crate::errors::OmniSttErrors;
 use crate::event::{PipelineError, PipelineEvent, TranscriptData};
-use crate::stt::adapters::soniox::types::SonioxTranscriptionToken;
+use crate::stt::adapters::soniox::types::{SonioxTranscriptionError, SonioxTranscriptionToken};
 use crate::stt::prelude::{SttBackend, SttSession};
 use connection::SonioxConnection;
 use session::{SonioxSessionReader, SonioxSessionWriter};
 use types::{SonioxTranscriptionMessage, SonioxTranscriptionRequest};
 
-const ERROR_CODES_RECONNECT: &[usize] = &[408, 502, 503];
+const ERROR_CODES_RECONNECT: &[usize] = &[408, 413, 429, 500, 502, 503];
+/// Soniox ends every stream after 300 minutes and expects a new one. That is
+/// documented as a 413, but also as a 400 with this text, and any other 400
+/// means the request itself is wrong and must not be retried.
+const STREAM_TOO_LONG: &str = "Audio is too long";
 const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
 const MODEL: &str = "stt-rt-v6";
+const FINALIZE: &str = r#"{"type":"finalize"}"#;
+/// Comes back as a token once `FINALIZE` is done. Not something anyone said.
+const FINALIZED_MARKER: &str = "<fin>";
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn classify_connect_error(err: OmniSttErrors) -> PipelineError {
     match err {
         OmniSttErrors::WebSocket(tungstenite::Error::Http(resp))
-            if matches!(resp.status().as_u16(), 400 | 401 | 403) =>
+            if matches!(resp.status().as_u16(), 400..=403) =>
         {
             PipelineError::FatalAPIError(format!("Handshake rejected: {}", resp.status()))
         }
         other => PipelineError::RecoverableAPIError(other.to_string()),
+    }
+}
+
+fn classify_api_error(err: SonioxTranscriptionError) -> PipelineError {
+    tracing::warn!("Soniox error {}: {}", err.error_code, err.error_message);
+
+    if ERROR_CODES_RECONNECT.contains(&err.error_code)
+        || err.error_message.starts_with(STREAM_TOO_LONG)
+    {
+        PipelineError::RecoverableAPIError(err.error_message)
+    } else {
+        PipelineError::FatalAPIError(err.error_message)
     }
 }
 
@@ -43,7 +62,8 @@ fn push_token_events(tokens: Vec<SonioxTranscriptionToken>, queue: &mut VecDeque
     let mut current_speaker = None;
 
     for token in tokens {
-        if token.translation_status.as_deref() == Some("original") {
+        if token.translation_status.as_deref() == Some("original") || token.text == FINALIZED_MARKER
+        {
             continue;
         }
 
@@ -175,13 +195,7 @@ impl SonioxSession {
                 push_token_events(r.tokens, &mut self.event_queue);
                 Ok(self.event_queue.pop_front())
             }
-            SonioxTranscriptionMessage::Error(e) => {
-                if ERROR_CODES_RECONNECT.contains(&e.error_code) {
-                    Err(PipelineError::RecoverableAPIError(e.error_message))
-                } else {
-                    Err(PipelineError::FatalAPIError(e.error_message))
-                }
-            }
+            SonioxTranscriptionMessage::Error(e) => Err(classify_api_error(e)),
         }
     }
 }
@@ -222,6 +236,14 @@ impl SttSession for SonioxSession {
     async fn keepalive(&mut self) -> Result<(), PipelineError> {
         self.writer
             .send_ping()
+            .await
+            .map_err(|_| PipelineError::ConnectionLost)
+    }
+
+    async fn finalize(&mut self) -> Result<(), PipelineError> {
+        tracing::debug!("Speech has ended, asking for final tokens");
+        self.writer
+            .send_text(FINALIZE)
             .await
             .map_err(|_| PipelineError::ConnectionLost)
     }

@@ -186,3 +186,93 @@ async fn audio_does_not_pile_up_while_waiting_to_reconnect() {
 
     assert!(worker.take_recent_audio().await.len() <= 1);
 }
+
+struct RejectingBackend;
+
+#[async_trait]
+impl SttBackend for RejectingBackend {
+    async fn connect(&self) -> Result<Box<dyn SttSession>, PipelineError> {
+        Err(PipelineError::FatalAPIError("bad key".into()))
+    }
+}
+
+fn worker_with(
+    backend: Box<dyn SttBackend>,
+) -> (tokio::sync::mpsc::Sender<AudioSample>, GenericSttWorker) {
+    let (tx_audio, rx_audio) = tokio::sync::mpsc::channel(4);
+    let (tx_recycle, _) = tokio::sync::mpsc::channel(4);
+    let (tx_event, _) = tokio::sync::mpsc::channel(16);
+    let worker = GenericSttWorker::new(rx_audio, tx_recycle, tx_event, 0, 0, backend);
+    (tx_audio, worker)
+}
+
+#[tokio::test]
+async fn a_fatal_error_is_what_the_worker_ends_with() {
+    let (tx_audio, worker) = worker_with(Box::new(RejectingBackend));
+    tx_audio.send(vec![1000; 8]).await.unwrap();
+
+    assert!(matches!(
+        worker.run().await,
+        Err(PipelineError::FatalAPIError(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_audio_during_an_outage_does_not_wait_out_the_retries() {
+    let (tx_audio, worker) = worker_with(Box::new(UnusedBackend));
+    tx_audio.send(vec![1000; 8]).await.unwrap();
+    drop(tx_audio);
+
+    let started = tokio::time::Instant::now();
+    assert!(worker.run().await.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+struct CountingSession(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+#[async_trait]
+impl SttSession for CountingSession {
+    async fn send(&mut self, _audio: &[u8]) -> Result<(), PipelineError> {
+        Ok(())
+    }
+
+    async fn recv_event(&mut self) -> Result<PipelineEvent, PipelineError> {
+        std::future::pending().await
+    }
+
+    async fn finalize(&mut self) -> Result<(), PipelineError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn each_phrase_is_settled_once_after_a_real_pause() {
+    let (tx_audio, rx_audio) = tokio::sync::mpsc::channel(64);
+    let (tx_recycle, _rx_recycle) = tokio::sync::mpsc::channel(64);
+    let (tx_event, _rx_event) = tokio::sync::mpsc::channel(16);
+    let mut worker = GenericSttWorker::new(
+        rx_audio,
+        tx_recycle,
+        tx_event,
+        0,
+        100,
+        Box::new(UnusedBackend),
+    );
+
+    let long = FINALIZE_SILENCE_CHUNKS * 2;
+    // A pause too short to count, then two that do.
+    for silence in [FINALIZE_SILENCE_CHUNKS - 1, long, long] {
+        tx_audio.send(vec![1000; 8]).await.unwrap();
+        for _ in 0..silence {
+            tx_audio.send(vec![0; 8]).await.unwrap();
+        }
+    }
+    drop(tx_audio);
+
+    let count = std::sync::Arc::default();
+    let mut session: Box<dyn SttSession> = Box::new(CountingSession(std::sync::Arc::clone(&count)));
+    worker.run_session_loop(&mut session).await;
+
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
+}

@@ -20,7 +20,6 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-#[cfg(not(target_os = "linux"))]
 use crate::TOOLTIP;
 use crate::errors::OmniSttErrors;
 
@@ -33,8 +32,34 @@ pub enum TrayAction {
     Quit,
 }
 
-pub(crate) fn start_label(running: bool) -> &'static str {
-    if running { "Restart" } else { "Start" }
+/// What the tray says about the subtitles. With the overlay up it is the only
+/// place that does, the screen itself is kept clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayStatus {
+    Settings,
+    Running,
+    NoAudio,
+    Stopped,
+}
+
+impl TrayStatus {
+    #[cfg(target_os = "windows")]
+    const ALL: [Self; 4] = [Self::Settings, Self::Running, Self::NoAudio, Self::Stopped];
+
+    fn start_label(self) -> &'static str {
+        match self {
+            Self::Settings => "Start",
+            Self::Running | Self::NoAudio | Self::Stopped => "Restart",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Settings | Self::Running => TOOLTIP,
+            Self::NoAudio => "Omni-STT: waiting for an audio device",
+            Self::Stopped => "Omni-STT: subtitles are off",
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -50,13 +75,13 @@ pub struct AppTray {
     #[cfg(target_os = "windows")]
     tray_thread: Arc<AtomicU32>,
     #[cfg(target_os = "linux")]
-    running_tx: UnboundedSender<bool>,
+    status_tx: UnboundedSender<TrayStatus>,
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    _icon: Option<TrayIcon>,
+    icon: Option<TrayIcon>,
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     start_item: Option<MenuItem>,
-    /// What the Start item currently says, so it is only changed on a change.
-    running: bool,
+    /// What the tray currently says, so it is only touched on a change.
+    status: TrayStatus,
     tray_failed: bool,
 }
 
@@ -70,7 +95,7 @@ impl AppTray {
         Self {
             events,
             tray_thread,
-            running: false,
+            status: TrayStatus::Settings,
             tray_failed: false,
         }
     }
@@ -78,11 +103,11 @@ impl AppTray {
     #[cfg(target_os = "linux")]
     pub fn spawn(icon: IconData, ctx: Context) -> Self {
         let (tx, events) = channel();
-        let running_tx = linux::spawn(icon, ctx, tx);
+        let status_tx = linux::spawn(icon, ctx, tx);
         Self {
             events,
-            running_tx,
-            running: false,
+            status_tx,
+            status: TrayStatus::Settings,
             tray_failed: false,
         }
     }
@@ -104,9 +129,9 @@ impl AppTray {
 
         Self {
             events,
-            _icon: icon,
+            icon,
             start_item,
-            running: false,
+            status: TrayStatus::Settings,
             tray_failed: false,
         }
     }
@@ -115,28 +140,33 @@ impl AppTray {
         self.events.try_recv().ok()
     }
 
-    pub fn set_running(&mut self, running: bool) {
-        if self.running == running {
+    pub fn set_status(&mut self, status: TrayStatus) {
+        if self.status == status {
             return;
         }
 
         #[cfg(target_os = "windows")]
         {
             let thread = self.tray_thread.load(Ordering::Acquire);
-            if thread == 0 || !pump::post_running(thread, running) {
+            if thread == 0 || !pump::post_status(thread, status) {
                 return;
             }
         }
         #[cfg(target_os = "linux")]
         {
-            let _ = self.running_tx.send(running);
+            let _ = self.status_tx.send(status);
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-        if let Some(item) = &self.start_item {
-            item.set_text(start_label(running));
+        {
+            if let Some(item) = &self.start_item {
+                item.set_text(status.start_label());
+            }
+            if let Some(icon) = &self.icon {
+                let _ = icon.set_tooltip(Some(status.tooltip()));
+            }
         }
 
-        self.running = running;
+        self.status = status;
     }
 
     pub fn set_failed(&mut self) {
@@ -155,11 +185,7 @@ fn tray_main(
     tx: Sender<Result<TrayAction, OmniSttErrors>>,
     thread_slot: Arc<AtomicU32>,
 ) {
-    let Tray {
-        icon: _icon,
-        ids,
-        start,
-    } = match build_tray(icon) {
+    let Tray { icon, ids, start } = match build_tray(icon) {
         Ok(tray) => tray,
         Err(err) => {
             let _ = tx.send(Err(err));
@@ -170,7 +196,10 @@ fn tray_main(
 
     thread_slot.store(pump::current_thread(), Ordering::Release);
     std::thread::spawn(move || forward_menu_events(ids, ctx, tx));
-    pump::run(|running| start.set_text(start_label(running)));
+    pump::run(|status| {
+        start.set_text(status.start_label());
+        let _ = icon.set_tooltip(Some(status.tooltip()));
+    });
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -178,7 +207,7 @@ fn build_tray(icon: IconData) -> Result<Tray, OmniSttErrors> {
     let image = Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
 
     let open_settings = MenuItem::new("Open Settings", true, None);
-    let start = MenuItem::new(start_label(false), true, None);
+    let start = MenuItem::new(TrayStatus::Settings.start_label(), true, None);
     let quit = MenuItem::new("Quit", true, None);
 
     let ids = [

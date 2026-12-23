@@ -33,6 +33,13 @@ const RECONNECT_TAIL: Duration = Duration::from_secs(2);
 const RECONNECT_TAIL_CHUNKS: usize =
     (RECONNECT_TAIL.as_millis() / CHUNK_PERIOD.as_millis()) as usize;
 
+/// Silence before the provider is told to settle the phrase, however short the
+/// hangover is set. Soniox loses accuracy when asked mid-sentence, and may drop
+/// a client that asks too often.
+const FINALIZE_SILENCE: Duration = Duration::from_secs(1);
+const FINALIZE_SILENCE_CHUNKS: usize =
+    (FINALIZE_SILENCE.as_millis() / CHUNK_PERIOD.as_millis()) as usize;
+
 pub struct GenericSttWorker {
     rx_audio: Receiver<AudioSample>,
     tx_recycle: Sender<AudioSample>,
@@ -61,11 +68,18 @@ impl GenericSttWorker {
         }
     }
 
+    /// Runs until the audio ends, which is `Ok`, or the provider fails for good.
     pub(crate) async fn run(mut self) -> Result<(), PipelineError> {
         let mut retry_count = 0;
         let mut flag_first_connection = true;
 
         loop {
+            // Without this, losing the network and the device together would
+            // keep retrying the connection for minutes with nothing to send.
+            if self.rx_audio.is_closed() && self.rx_audio.is_empty() {
+                return Ok(());
+            }
+
             // Chunks that go out ahead of the live stream: the one that woke
             // us up, or on a reconnect the newest of what queued meanwhile.
             let mut backlog = VecDeque::new();
@@ -83,11 +97,7 @@ impl GenericSttWorker {
                     self.handle_reconnect(&mut retry_count).await?;
                     continue;
                 }
-                Err(e) => {
-                    tracing::error!("Fatal connect error: {:?}", e);
-                    let _ = self.tx_event.send(PipelineEvent::Error(e)).await;
-                    return Ok(());
-                }
+                Err(e) => return Err(e),
             };
 
             if retry_count > 0 {
@@ -105,7 +115,8 @@ impl GenericSttWorker {
             flag_first_connection = false;
 
             match self.run_session_loop(&mut session).await {
-                StreamAction::Stop => return Ok(()),
+                StreamAction::AudioEnded => return Ok(()),
+                StreamAction::Fail(e) => return Err(e),
                 StreamAction::Idle => {
                     retry_count = 0;
                     continue;
@@ -122,6 +133,9 @@ impl GenericSttWorker {
 
     async fn run_session_loop(&mut self, session: &mut Box<dyn SttSession>) -> StreamAction {
         let mut hangover_counter = 0;
+        let mut silent_chunks = 0;
+        // The backlog has already gone out by now.
+        let mut unsettled = true;
         let mut transcribed = false;
         let mut next_ping = tokio::time::Instant::now() + PING_INTERVAL;
         let idle_timeout = session.idle_timeout();
@@ -130,16 +144,25 @@ impl GenericSttWorker {
         loop {
             tokio::select! {
                 audio_opt = self.rx_audio.recv() => {
-                    let Some(mut buffer) = audio_opt else { return StreamAction::Stop; };
-                    if !is_silent(&buffer, self.vad_threshold) {
+                    let Some(mut buffer) = audio_opt else { return StreamAction::AudioEnded; };
+                    let silent = is_silent(&buffer, self.vad_threshold);
+                    silent_chunks = if silent { silent_chunks + 1 } else { 0 };
+                    if !silent {
                         hangover_counter = self.hangover_chunks_limit;
                     } else if hangover_counter > 0 {
                         hangover_counter = hangover_counter.saturating_sub(1);
                     } else {
                         buffer.clear();
                         let _ = self.tx_recycle.send(buffer).await;
+                        if unsettled && silent_chunks >= FINALIZE_SILENCE_CHUNKS {
+                            unsettled = false;
+                            if session.finalize().await.is_err() {
+                                return StreamAction::Reconnect { transcribed };
+                            }
+                        }
                         continue;
                     }
+                    unsettled = true;
 
                     let slice = bytemuck::cast_slice(&buffer);
                     let res = session.send(slice).await;
@@ -170,28 +193,19 @@ impl GenericSttWorker {
                             tracing::warn!("Provider warning: {}", msg);
                             let _ = self.tx_event.send(PipelineEvent::Warning(msg)).await;
                         },
-                        Ok(PipelineEvent::Error(e)) => {
-                            tracing::error!("Provider error event: {:?}", e);
-                            let _ = self.tx_event.send(PipelineEvent::Error(e)).await;
-                            return StreamAction::Stop;
-                        }
                         Ok(PipelineEvent::Connected(_)) => {},
                         Ok(PipelineEvent::Disconnected) => {
                             let _ = self.tx_event.send(PipelineEvent::Disconnected).await;
                             return StreamAction::Reconnect { transcribed } ;
                         },
-                        // a backend never emits this: AudioSession reports
-                        // device loss straight to the GUI, bypassing the worker
-                        Ok(PipelineEvent::AudioLost(_)) => {}
+                        // a backend never emits these: they come from
+                        // AudioSession and from the pipeline itself
+                        Ok(PipelineEvent::AudioLost(_) | PipelineEvent::Stopped(_)) => {}
                         Err(e) if e.is_reconnect() => {
                             tracing::warn!("Recoverable error: {}", e);
                             return StreamAction::Reconnect { transcribed } ;
                         }
-                        Err(e) => {
-                            tracing::error!("Fatal API Error: {:?}", e);
-                            let _ = self.tx_event.send(PipelineEvent::Error(e)).await;
-                            return StreamAction::Stop;
-                        }
+                        Err(e) => return StreamAction::Fail(e),
                     }
                 },
                 _ = tokio::time::sleep_until(next_ping) => {
@@ -242,12 +256,8 @@ impl GenericSttWorker {
                 _ = tokio::time::sleep_until(deadline) => return,
                 audio = self.rx_audio.recv() => match audio {
                     Some(buffer) => self.recycle(buffer).await,
-                    // The mixer has stopped. Sit out the delay anyway: the
-                    // session loop sees the closed channel next and stops.
-                    None => {
-                        tokio::time::sleep_until(deadline).await;
-                        return;
-                    }
+                    // The mixer has stopped, and `run` stops on it next.
+                    None => return,
                 },
             }
         }
@@ -327,7 +337,7 @@ impl GenericSttWorker {
 }
 
 /// 1, 2, 4 and 8 seconds, then `MAX_BACKOFF` for every attempt after that.
-fn backoff(attempt: u32) -> Duration {
+pub(crate) fn backoff(attempt: u32) -> Duration {
     let doublings = attempt.saturating_sub(1).min(4);
     Duration::from_secs(1 << doublings).min(MAX_BACKOFF)
 }

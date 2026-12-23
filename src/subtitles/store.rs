@@ -118,10 +118,20 @@ impl TranscriptionStore {
         }
     }
 
+    /// Closes everything on screen and hands it to the transcript, interim text
+    /// included: nothing will confirm it any more, and a phrase that may be
+    /// slightly off is better than one that is missing.
     pub fn finish(&mut self) {
+        for interim in std::mem::take(&mut self.interim_blocks) {
+            match self.blocks.back_mut() {
+                Some(last) if last.speaker == interim.speaker => {
+                    last.text.push_str(&interim.text);
+                }
+                _ => self.push_block(interim),
+            }
+        }
         self.finish_last();
         self.blocks.clear();
-        self.interim_blocks.clear();
         self.last_activity = None;
     }
 
