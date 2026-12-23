@@ -12,6 +12,9 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{Registry, fmt, reload};
 
+/// One file a day, so about a week. Older ones are deleted when a file is opened.
+const MAX_LOG_FILES: usize = 7;
+
 pub const LEVELS: &[TracingLevel] = &[
     TracingLevel::Error,
     TracingLevel::Warn,
@@ -51,6 +54,7 @@ fn file_sink() -> Result<(Sink, WorkerGuard), InitError> {
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("omni.log")
+        .max_log_files(MAX_LOG_FILES)
         .build("logs")?;
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
     Ok((Sink::File(non_blocking), guard))
