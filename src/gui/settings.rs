@@ -255,7 +255,7 @@ fn window_border(ui: &Ui) {
     ui.ctx()
         .layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("window_border"),
+            egui::Id::unique("window_border"),
         ))
         .rect_stroke(
             screen,
