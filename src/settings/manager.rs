@@ -10,6 +10,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// What the context field used to be filled with by default. It went to the
+/// provider as a real hint, so configs that still hold it are cleaned up.
+const PLACEHOLDER_CONTEXT: &str = "some kind context";
+
 /// An antivirus or a sync client can hold the file for a moment.
 const READ_ATTEMPTS: u32 = 3;
 const READ_RETRY_DELAY: Duration = Duration::from_millis(150);
@@ -131,6 +135,9 @@ impl SettingsManager {
             mut settings,
             unread,
         } = load_or_default(&path);
+        if settings.provider.soniox.context == PLACEHOLDER_CONTEXT {
+            settings.provider.soniox.context.clear();
+        }
         let file_key = std::mem::take(&mut settings.provider.soniox.api_key);
         let stored = keystore::load();
         let key_storage = match &stored {
