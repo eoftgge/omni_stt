@@ -1,8 +1,8 @@
-use crate::event::PipelineEvent;
+use crate::event::{PipelineEvent, StopReason};
 use crate::gui::Notify;
 use crate::gui::overlay::draw_subtitles;
 use crate::gui::settings::{SettingsScreen, show_settings_window, start};
-use crate::gui::state::{AppState, LoadingOutcome, PendingState, StateManager};
+use crate::gui::state::{AppState, LoadingOutcome, Overlay, PendingState, StateManager};
 use crate::gui::tray::{AppTray, TrayAction};
 use crate::logger::TracingControl;
 use crate::pipeline::Pipeline;
@@ -16,6 +16,10 @@ use eframe::egui::{
 };
 use egui_toast::{ToastKind, Toasts};
 use std::time::Duration;
+
+/// Ends the one message about a stop nothing will recover from. After it the
+/// screen stays clear, and only the tray icon says that subtitles are off.
+const STOPPED_HINT: &str = "Subtitles are off. Restart them from the tray icon.";
 
 pub struct SubtitlesApp {
     settings_manager: SettingsManager,
@@ -67,7 +71,10 @@ impl App for SubtitlesApp {
                         false,
                     )
                 }
-                TrayAction::Start => state_manager.switch(PendingState::Overlay),
+                TrayAction::Start => {
+                    self.toasts.info("Restarting subtitles...");
+                    state_manager.switch(PendingState::Overlay)
+                }
                 TrayAction::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             },
             Some(Err(e)) => {
@@ -94,9 +101,14 @@ impl App for SubtitlesApp {
             Ok(_) => {}
             Err(e) => self.toasts.error(e.to_string()),
         }
+        if let Err(e) = state_manager.poll_overlay(ui.ctx(), settings, &mut self.screen.devices) {
+            tracing::error!("Restart failed: {e}");
+            self.toasts.error(format!("{e}\n{STOPPED_HINT}"));
+        }
         state_manager.follow_screens(ui.ctx(), &settings.ui);
-        self.tray
-            .set_running(!matches!(state_manager.app_state(), AppState::Settings));
+        self.tray.set_status(state_manager.tray_status());
+
+        let mut stopped = None;
 
         match state_manager.app_state_mut() {
             AppState::Settings => show_settings_window(
@@ -107,7 +119,7 @@ impl App for SubtitlesApp {
                 self.tray.is_failed(),
                 &mut self.screen,
             ),
-            AppState::Loading { .. } => {
+            AppState::Loading(_) => {
                 let t = ui.ctx().input(|i| i.time);
                 let pulse = 0.5 + 0.5 * ((t as f32) * 4.0).sin();
                 let alpha = (120.0 + pulse * 135.0) as u8;
@@ -123,7 +135,7 @@ impl App for SubtitlesApp {
                 });
                 ui.ctx().request_repaint();
             }
-            AppState::Overlay(service) => {
+            AppState::Overlay(overlay) => {
                 let timeout = Duration::from_secs(15);
                 self.store.clear_if_silent(timeout);
                 if let Some(last_activity) = self.store.last_activity() {
@@ -135,7 +147,12 @@ impl App for SubtitlesApp {
 
                 let ctx = ui.ctx();
                 let settings_ui = &settings.ui;
-                process_events(service, &mut self.store, &mut self.toasts);
+                if let Overlay::Running {
+                    pipeline, resumed, ..
+                } = overlay
+                {
+                    stopped = process_events(pipeline, *resumed, &mut self.store, &mut self.toasts);
+                }
                 if settings_ui.enable_high_priority && self.frame_counter >= 100 {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
                     self.frame_counter = 0;
@@ -162,6 +179,13 @@ impl App for SubtitlesApp {
 
                 self.frame_counter += 1;
             }
+        }
+
+        if let Some(reason) = stopped {
+            if let StopReason::Failed(e) = &reason {
+                self.toasts.error(format!("{e}\n{STOPPED_HINT}"));
+            }
+            self.state_manager.pipeline_stopped(ui.ctx(), &reason);
         }
 
         let general = &mut self.settings_manager.settings.general;
@@ -216,19 +240,26 @@ fn sync_transcript(
     }
 }
 
-fn process_events(service: &mut Pipeline, store: &mut TranscriptionStore, toasts: &mut Toasts) {
-    while let Ok(event) = service.receiver.try_recv() {
+/// Returns the reason once the pipeline has stopped.
+fn process_events(
+    pipeline: &mut Pipeline,
+    resumed: bool,
+    store: &mut TranscriptionStore,
+    toasts: &mut Toasts,
+) -> Option<StopReason> {
+    while let Ok(event) = pipeline.receiver.try_recv() {
         match event {
             PipelineEvent::Transcript(data) => {
                 store.update(data);
             }
             PipelineEvent::Interim(segments) => store.update_interim(segments),
             PipelineEvent::Warning(msg) => toasts.warn(msg),
-            PipelineEvent::Error(err) => toasts.error(err.to_string()),
-            PipelineEvent::AudioLost(msg) => toasts.error(msg),
+            // brief: either other sources carry on or a restart follows
+            PipelineEvent::AudioLost(msg) => toasts.notify(ToastKind::Warning, 2.0, msg),
+            PipelineEvent::Stopped(reason) => return Some(reason),
             PipelineEvent::Connected(flag_first_connection) => {
                 store.ensure_separator();
-                if flag_first_connection {
+                if flag_first_connection && !resumed {
                     toasts.info("Connected to speech server!");
                 }
             }
@@ -239,4 +270,5 @@ fn process_events(service: &mut Pipeline, store: &mut TranscriptionStore, toasts
             }
         };
     }
+    None
 }

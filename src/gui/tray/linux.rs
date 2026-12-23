@@ -2,16 +2,16 @@ use std::sync::mpsc::Sender;
 
 use eframe::egui::{Context, IconData};
 use ksni::menu::StandardItem;
-use ksni::{Icon, MenuItem, Tray, TrayMethods};
+use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{TrayAction, start_label};
+use super::{TrayAction, TrayStatus};
 use crate::errors::OmniSttErrors;
 use crate::{APP_ID, TOOLTIP};
 
 struct LinuxTray {
     icon: Vec<Icon>,
-    running: bool,
+    status: TrayStatus,
     ctx: Context,
     tx: Sender<Result<TrayAction, OmniSttErrors>>,
 }
@@ -37,6 +37,13 @@ impl Tray for LinuxTray {
         self.icon.clone()
     }
 
+    fn tool_tip(&self) -> ToolTip {
+        ToolTip {
+            title: self.status.tooltip().to_owned(),
+            ..Default::default()
+        }
+    }
+
     fn activate(&mut self, _x: i32, _y: i32) {
         self.emit(TrayAction::OpenSettings);
     }
@@ -50,7 +57,7 @@ impl Tray for LinuxTray {
             }
             .into(),
             StandardItem {
-                label: start_label(self.running).into(),
+                label: self.status.start_label().into(),
                 activate: Box::new(|tray: &mut Self| tray.emit(TrayAction::Start)),
                 ..Default::default()
             }
@@ -69,13 +76,13 @@ pub fn spawn(
     icon: IconData,
     ctx: Context,
     tx: Sender<Result<TrayAction, OmniSttErrors>>,
-) -> UnboundedSender<bool> {
-    let (running_tx, mut running_rx) = unbounded_channel::<bool>();
+) -> UnboundedSender<TrayStatus> {
+    let (status_tx, mut status_rx) = unbounded_channel::<TrayStatus>();
 
     tokio::spawn(async move {
         let tray = LinuxTray {
             icon: rgba_to_argb_icon(icon),
-            running: false,
+            status: TrayStatus::Settings,
             ctx: ctx.clone(),
             tx: tx.clone(),
         };
@@ -89,10 +96,10 @@ pub fn spawn(
             }
         };
 
-        while let Some(running) = running_rx.recv().await {
+        while let Some(status) = status_rx.recv().await {
             handle
                 .update(move |tray: &mut LinuxTray| {
-                    tray.running = running;
+                    tray.status = status;
                 })
                 .await;
         }
@@ -100,7 +107,7 @@ pub fn spawn(
         handle.shutdown().await;
     });
 
-    running_tx
+    status_tx
 }
 
 /// Converts RGBA pixels into the ARGB32 (network byte order) format expected by

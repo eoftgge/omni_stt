@@ -69,8 +69,7 @@ fn label(display: &DisplayInfo) -> String {
 /// when the monitor is unplugged, which is ordinary (a laptop away from its
 /// projector): the window stays put and the overlay opens where it is.
 pub fn move_to(ctx: &Context, name: &str) -> Option<Pos2> {
-    // On a restart from the tray the overlay is already maximized on its
-    // monitor, and moving a maximized window leaves it half-restored.
+    // Moving a maximized window leaves it half-restored.
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return None;
     }

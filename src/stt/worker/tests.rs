@@ -186,3 +186,44 @@ async fn audio_does_not_pile_up_while_waiting_to_reconnect() {
 
     assert!(worker.take_recent_audio().await.len() <= 1);
 }
+
+struct RejectingBackend;
+
+#[async_trait]
+impl SttBackend for RejectingBackend {
+    async fn connect(&self) -> Result<Box<dyn SttSession>, PipelineError> {
+        Err(PipelineError::FatalAPIError("bad key".into()))
+    }
+}
+
+fn worker_with(
+    backend: Box<dyn SttBackend>,
+) -> (tokio::sync::mpsc::Sender<AudioSample>, GenericSttWorker) {
+    let (tx_audio, rx_audio) = tokio::sync::mpsc::channel(4);
+    let (tx_recycle, _) = tokio::sync::mpsc::channel(4);
+    let (tx_event, _) = tokio::sync::mpsc::channel(16);
+    let worker = GenericSttWorker::new(rx_audio, tx_recycle, tx_event, 0, 0, backend);
+    (tx_audio, worker)
+}
+
+#[tokio::test]
+async fn a_fatal_error_is_what_the_worker_ends_with() {
+    let (tx_audio, worker) = worker_with(Box::new(RejectingBackend));
+    tx_audio.send(vec![1000; 8]).await.unwrap();
+
+    assert!(matches!(
+        worker.run().await,
+        Err(PipelineError::FatalAPIError(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_audio_during_an_outage_does_not_wait_out_the_retries() {
+    let (tx_audio, worker) = worker_with(Box::new(UnusedBackend));
+    tx_audio.send(vec![1000; 8]).await.unwrap();
+    drop(tx_audio);
+
+    let started = tokio::time::Instant::now();
+    assert!(worker.run().await.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
