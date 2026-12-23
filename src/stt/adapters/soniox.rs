@@ -12,13 +12,17 @@ use tungstenite::{Bytes, Message};
 
 use crate::errors::OmniSttErrors;
 use crate::event::{PipelineError, PipelineEvent, TranscriptData};
-use crate::stt::adapters::soniox::types::SonioxTranscriptionToken;
+use crate::stt::adapters::soniox::types::{SonioxTranscriptionError, SonioxTranscriptionToken};
 use crate::stt::prelude::{SttBackend, SttSession};
 use connection::SonioxConnection;
 use session::{SonioxSessionReader, SonioxSessionWriter};
 use types::{SonioxTranscriptionMessage, SonioxTranscriptionRequest};
 
-const ERROR_CODES_RECONNECT: &[usize] = &[408, 502, 503];
+const ERROR_CODES_RECONNECT: &[usize] = &[408, 413, 502, 503];
+/// Soniox ends every stream after 300 minutes and expects a new one. That is
+/// documented as a 413, but also as a 400 with this text, and any other 400
+/// means the request itself is wrong and must not be retried.
+const STREAM_TOO_LONG: &str = "Audio is too long";
 const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
 const MODEL: &str = "stt-rt-v6";
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
@@ -32,6 +36,18 @@ fn classify_connect_error(err: OmniSttErrors) -> PipelineError {
             PipelineError::FatalAPIError(format!("Handshake rejected: {}", resp.status()))
         }
         other => PipelineError::RecoverableAPIError(other.to_string()),
+    }
+}
+
+fn classify_api_error(err: SonioxTranscriptionError) -> PipelineError {
+    tracing::warn!("Soniox error {}: {}", err.error_code, err.error_message);
+
+    if ERROR_CODES_RECONNECT.contains(&err.error_code)
+        || err.error_message.starts_with(STREAM_TOO_LONG)
+    {
+        PipelineError::RecoverableAPIError(err.error_message)
+    } else {
+        PipelineError::FatalAPIError(err.error_message)
     }
 }
 
@@ -175,13 +191,7 @@ impl SonioxSession {
                 push_token_events(r.tokens, &mut self.event_queue);
                 Ok(self.event_queue.pop_front())
             }
-            SonioxTranscriptionMessage::Error(e) => {
-                if ERROR_CODES_RECONNECT.contains(&e.error_code) {
-                    Err(PipelineError::RecoverableAPIError(e.error_message))
-                } else {
-                    Err(PipelineError::FatalAPIError(e.error_message))
-                }
-            }
+            SonioxTranscriptionMessage::Error(e) => Err(classify_api_error(e)),
         }
     }
 }

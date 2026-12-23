@@ -153,3 +153,28 @@ fn an_error_without_a_message_is_still_an_error() {
     let msg: SonioxTranscriptionMessage = serde_json::from_str(r#"{"error_code":503}"#).unwrap();
     assert!(matches!(msg, SonioxTranscriptionMessage::Error(_)));
 }
+
+fn api_error(json: &str) -> PipelineError {
+    match serde_json::from_str(json).unwrap() {
+        SonioxTranscriptionMessage::Error(e) => classify_api_error(e),
+        SonioxTranscriptionMessage::Response(_) => panic!("not parsed as an error: {json}"),
+    }
+}
+
+#[test]
+fn reaching_the_stream_limit_reconnects() {
+    let as_400 = api_error(r#"{"error_code":400,"error_message":"Audio is too long."}"#);
+    let as_413 = api_error(r#"{"error_code":413,"error_message":"Maximum duration reached"}"#);
+
+    assert!(as_400.is_reconnect());
+    assert!(as_413.is_reconnect());
+}
+
+#[test]
+fn a_bad_request_or_key_is_still_fatal() {
+    let request = api_error(r#"{"error_code":400,"error_message":"Invalid model."}"#);
+    let key = api_error(r#"{"error_code":401,"error_message":"Incorrect API key provided."}"#);
+
+    assert!(!request.is_reconnect());
+    assert!(!key.is_reconnect());
+}
