@@ -43,6 +43,7 @@ fn apply_overlay_window(
     if hide_during_restyle {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
+    unminimize(ctx);
 
     let origin = settings
         .monitor
@@ -85,7 +86,16 @@ fn relocate_overlay_window(ctx: &Context, settings: &SettingsUI, hide_during_res
     }
 }
 
+/// Started or opened from the tray, the window may be minimized, and nothing
+/// else brings it back.
+fn unminimize(ctx: &Context) {
+    if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    }
+}
+
 fn apply_settings_window(ctx: &Context) {
+    unminimize(ctx);
     ctx.send_viewport_cmd(ViewportCommand::Transparent(false));
     ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
     ctx.send_viewport_cmd(ViewportCommand::Resizable(false));

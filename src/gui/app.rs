@@ -12,7 +12,8 @@ use crate::subtitles::store::TranscriptionStore;
 use crate::subtitles::transcript::TranscriptWriter;
 use eframe::App;
 use eframe::egui::{
-    Align, Area, Color32, Id, Layout, Order, RichText, Ui, ViewportCommand, Visuals, WindowLevel,
+    Align, Area, Color32, Context, Id, Layout, Order, RichText, Ui, ViewportCommand, Visuals,
+    WindowLevel,
 };
 use egui_toast::{ToastKind, Toasts};
 use std::time::Duration;
@@ -20,6 +21,9 @@ use std::time::Duration;
 /// Ends the one message about a stop nothing will recover from. After it the
 /// screen stays clear, and only the tray icon says that subtitles are off.
 const STOPPED_HINT: &str = "Subtitles are off. Restart them from the tray icon.";
+
+/// How long the last subtitles stay up once nobody is speaking.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct SubtitlesApp {
     settings_manager: SettingsManager,
@@ -55,7 +59,9 @@ impl SubtitlesApp {
 }
 
 impl App for SubtitlesApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    /// Everything but the drawing. eframe calls this before every `ui`, and
+    /// alone while the window is minimized: the tray has to work then too.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let state_manager = &mut self.state_manager;
 
         match self.tray.poll() {
@@ -75,7 +81,7 @@ impl App for SubtitlesApp {
                     self.toasts.info("Restarting subtitles...");
                     state_manager.switch(PendingState::Overlay)
                 }
-                TrayAction::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                TrayAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             },
             Some(Err(e)) => {
                 tracing::error!("Tray unavailable: {e}");
@@ -87,30 +93,63 @@ impl App for SubtitlesApp {
         }
 
         let settings = &self.settings_manager.settings;
-        if let Err(err) = state_manager.resolve(
-            ui.ctx(),
-            &mut self.store,
-            settings,
-            &mut self.screen.devices,
-        ) {
+        if let Err(err) =
+            state_manager.resolve(ctx, &mut self.store, settings, &mut self.screen.devices)
+        {
             self.toasts.error(format!("{err:?}"));
         }
 
-        match state_manager.poll_loading(ui.ctx(), &settings.ui) {
+        match state_manager.poll_loading(ctx, &settings.ui) {
             Ok(LoadingOutcome::Ready) => self.toasts.info("Starting subtitles overlay..."),
             Ok(_) => {}
             Err(e) => self.toasts.error(e.to_string()),
         }
-        if let Err(e) = state_manager.poll_overlay(ui.ctx(), settings, &mut self.screen.devices) {
+        if let Err(e) = state_manager.poll_overlay(ctx, settings, &mut self.screen.devices) {
             tracing::error!("Restart failed: {e}");
             self.toasts.error(format!("{e}\n{STOPPED_HINT}"));
         }
-        state_manager.follow_screens(ui.ctx(), &settings.ui);
+        state_manager.follow_screens(ctx, &settings.ui);
         self.tray.set_status(state_manager.tray_status());
 
-        let mut stopped = None;
+        if let AppState::Overlay(overlay) = state_manager.app_state_mut() {
+            self.store.clear_if_silent(SILENCE_TIMEOUT);
+            if let Some(last_activity) = self.store.last_activity() {
+                let elapsed = last_activity.elapsed();
+                if elapsed < SILENCE_TIMEOUT {
+                    ctx.request_repaint_after(SILENCE_TIMEOUT - elapsed);
+                }
+            }
 
-        match state_manager.app_state_mut() {
+            if let Overlay::Running {
+                pipeline, resumed, ..
+            } = overlay
+                && let Some(reason) =
+                    process_events(pipeline, *resumed, &mut self.store, &mut self.toasts)
+            {
+                if let StopReason::Failed(e) = &reason {
+                    self.toasts.error(format!("{e}\n{STOPPED_HINT}"));
+                }
+                state_manager.pipeline_stopped(ctx, &reason);
+            }
+        }
+
+        let general = &mut self.settings_manager.settings.general;
+        sync_transcript(&mut self.transcript, general, &mut self.toasts);
+
+        for block in self.store.take_completed() {
+            if let Some(writer) = &mut self.transcript {
+                writer.write(&block);
+            }
+        }
+
+        self.tracing_control
+            .sync(&self.settings_manager.settings.general);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let state_manager = &mut self.state_manager;
+
+        match state_manager.app_state() {
             AppState::Settings => show_settings_window(
                 ui,
                 &mut self.settings_manager,
@@ -135,24 +174,9 @@ impl App for SubtitlesApp {
                 });
                 ui.ctx().request_repaint();
             }
-            AppState::Overlay(overlay) => {
-                let timeout = Duration::from_secs(15);
-                self.store.clear_if_silent(timeout);
-                if let Some(last_activity) = self.store.last_activity() {
-                    let elapsed = last_activity.elapsed();
-                    if elapsed < timeout {
-                        ui.ctx().request_repaint_after(timeout - elapsed);
-                    }
-                }
-
+            AppState::Overlay(_) => {
                 let ctx = ui.ctx();
-                let settings_ui = &settings.ui;
-                if let Overlay::Running {
-                    pipeline, resumed, ..
-                } = overlay
-                {
-                    stopped = process_events(pipeline, *resumed, &mut self.store, &mut self.toasts);
-                }
+                let settings_ui = &self.settings_manager.settings.ui;
                 if settings_ui.enable_high_priority && self.frame_counter >= 100 {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
                     self.frame_counter = 0;
@@ -181,25 +205,7 @@ impl App for SubtitlesApp {
             }
         }
 
-        if let Some(reason) = stopped {
-            if let StopReason::Failed(e) = &reason {
-                self.toasts.error(format!("{e}\n{STOPPED_HINT}"));
-            }
-            self.state_manager.pipeline_stopped(ui.ctx(), &reason);
-        }
-
-        let general = &mut self.settings_manager.settings.general;
-        sync_transcript(&mut self.transcript, general, &mut self.toasts);
-
-        for block in self.store.take_completed() {
-            if let Some(writer) = &mut self.transcript {
-                writer.write(&block);
-            }
-        }
-
         self.toasts.show(ui);
-        self.tracing_control
-            .sync(&self.settings_manager.settings.general);
     }
 
     fn clear_color(&self, visuals: &Visuals) -> [f32; 4] {
