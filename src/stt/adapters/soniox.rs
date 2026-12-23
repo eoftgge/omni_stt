@@ -18,7 +18,7 @@ use connection::SonioxConnection;
 use session::{SonioxSessionReader, SonioxSessionWriter};
 use types::{SonioxTranscriptionMessage, SonioxTranscriptionRequest};
 
-const ERROR_CODES_RECONNECT: &[usize] = &[408, 413, 502, 503];
+const ERROR_CODES_RECONNECT: &[usize] = &[408, 413, 429, 500, 502, 503];
 /// Soniox ends every stream after 300 minutes and expects a new one. That is
 /// documented as a 413, but also as a 400 with this text, and any other 400
 /// means the request itself is wrong and must not be retried.
@@ -31,7 +31,7 @@ const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(15);
 fn classify_connect_error(err: OmniSttErrors) -> PipelineError {
     match err {
         OmniSttErrors::WebSocket(tungstenite::Error::Http(resp))
-            if matches!(resp.status().as_u16(), 400 | 401 | 403) =>
+            if matches!(resp.status().as_u16(), 400..=403) =>
         {
             PipelineError::FatalAPIError(format!("Handshake rejected: {}", resp.status()))
         }

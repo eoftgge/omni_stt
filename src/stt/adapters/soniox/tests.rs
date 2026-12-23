@@ -178,3 +178,25 @@ fn a_bad_request_or_key_is_still_fatal() {
     assert!(!request.is_reconnect());
     assert!(!key.is_reconnect());
 }
+
+#[test]
+fn server_trouble_and_rate_limits_are_retried() {
+    for code in [429, 500, 503] {
+        let err = api_error(&format!(
+            r#"{{"error_code":{code},"error_message":"later"}}"#
+        ));
+        assert!(err.is_reconnect(), "{code} was fatal");
+    }
+}
+
+#[test]
+fn an_empty_balance_is_fatal_wherever_it_is_reported() {
+    let response = tungstenite::http::Response::builder()
+        .status(402)
+        .body(None)
+        .unwrap();
+    let handshake = OmniSttErrors::WebSocket(tungstenite::Error::Http(response.into()));
+
+    assert!(!classify_connect_error(handshake).is_reconnect());
+    assert!(!api_error(r#"{"error_code":402,"error_message":"No balance"}"#).is_reconnect());
+}
