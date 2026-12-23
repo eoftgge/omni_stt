@@ -217,3 +217,48 @@ fn the_finalized_marker_is_not_shown() {
         ]
     );
 }
+
+/// Stands in for Soniox: owes the last words until the stream is ended the way
+/// it asks for, with an empty text frame.
+#[tokio::test]
+async fn ending_the_stream_brings_the_last_words() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        while let Some(Ok(message)) = ws.next().await {
+            if matches!(&message, Message::Text(text) if text.is_empty()) {
+                break;
+            }
+        }
+        for answer in [
+            r#"{"tokens":[{"text":"last words","is_final":true}]}"#,
+            r#"{"tokens":[],"finished":true}"#,
+        ] {
+            ws.send(Message::text(answer)).await.unwrap();
+        }
+    });
+
+    let request = SonioxTranscriptionRequest::default();
+    let mut session = SonioxSession::open(&url, &request).await.unwrap();
+    session.send(&[0; 64]).await.unwrap();
+    assert!(session.finish().await.unwrap());
+
+    let mut words = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match session.recv_event().await.unwrap() {
+                PipelineEvent::Transcript(data) => words.push(data.text),
+                PipelineEvent::Disconnected => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the end of the stream was not noticed");
+    assert_eq!(words, ["last words"]);
+}

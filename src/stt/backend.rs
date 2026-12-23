@@ -22,6 +22,13 @@ pub trait SttSession: Send {
         Ok(())
     }
 
+    /// No more audio will come: ask for whatever has not been recognised yet.
+    /// True when there is something to wait for. It arrives as usual, and
+    /// `Disconnected` or an error marks the end of it.
+    async fn finish(&mut self) -> Result<bool, PipelineError> {
+        Ok(false)
+    }
+
     fn idle_timeout(&self) -> Option<Duration> {
         None
     }
