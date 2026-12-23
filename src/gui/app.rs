@@ -189,7 +189,7 @@ impl App for SubtitlesApp {
 
                 let (anchor, offset) = settings_ui.get_anchor();
 
-                Area::new(Id::from("subtitles_area"))
+                Area::new(Id::unique("subtitles_area"))
                     .anchor(anchor, offset)
                     .order(Order::Foreground)
                     .show(ctx, |ui| {

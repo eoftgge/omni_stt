@@ -23,7 +23,7 @@ pub fn show_title_bar(ui: &mut Ui) {
         .show_separator_line(false)
         .show(ui, |ui| {
             let bar = ui.max_rect();
-            let drag = ui.interact(bar, Id::new("title_bar_drag"), Sense::click_and_drag());
+            let drag = ui.interact(bar, Id::unique("title_bar_drag"), Sense::click_and_drag());
             if drag.drag_started_by(PointerButton::Primary) {
                 ui.send_viewport_cmd(ViewportCommand::StartDrag);
             }

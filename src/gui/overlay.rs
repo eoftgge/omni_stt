@@ -40,7 +40,7 @@ pub fn draw_subtitles(
     let max_width = (screen_width * 0.8).min(1200.0);
     let interim_color = get_interim_color(text_color);
 
-    let id = ui.id().with("subtitles_anim_box");
+    let id = ui.scope_id().with("subtitles_anim_box");
     let inner = Frame::new()
         .fill(Color32::TRANSPARENT)
         .corner_radius(12.0)
