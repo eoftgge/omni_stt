@@ -154,7 +154,8 @@ terms, listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Open an [issue](https://github.com/eoftgge/omni_stt/issues). Attaching
 `logs/omni.log` (turn on **Settings → App → Log to file** first) saves a
-round of questions.
+round of questions. If the app closed by itself or did not start, attach
+`logs/crash.log` too.
 
 ## Support
 
