@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use crate::errors::OmniSttErrors;
 use crate::settings::SettingsApp;
 use crate::settings::general::SettingsGeneral;
@@ -5,6 +8,11 @@ use crate::settings::secret::Secret;
 use crate::settings::{KeyStorage, keystore};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// An antivirus or a sync client can hold the file for a moment.
+const READ_ATTEMPTS: u32 = 3;
+const READ_RETRY_DELAY: Duration = Duration::from_millis(150);
 
 fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
@@ -23,14 +31,20 @@ fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     result
 }
 
-fn recover_from_broken(
-    path: impl AsRef<Path>,
-    buffer: &mut [u8],
-    err: toml::de::Error,
-) -> SettingsApp {
-    let path = path.as_ref();
-    let backup = path.with_extension("toml.bak");
-    match std::fs::write(&backup, buffer) {
+struct Loaded {
+    settings: SettingsApp,
+    /// The file is there, but `settings` are defaults and no copy of it exists.
+    unread: bool,
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.bak")
+}
+
+fn recover_from_broken(path: &Path, content: &[u8], err: toml::de::Error) -> Loaded {
+    let backup = backup_path(path);
+    let written = std::fs::write(&backup, content);
+    match &written {
         Ok(_) => tracing::error!(
             "Config at {} is malformed: {}. Backed up to {} (may contain a plaintext API key) and continuing with defaults.",
             path.display(),
@@ -45,15 +59,30 @@ fn recover_from_broken(
         ),
     }
 
-    SettingsApp::default()
+    Loaded {
+        settings: SettingsApp::default(),
+        unread: written.is_err(),
+    }
 }
 
-fn get_settings_or_default(path: impl AsRef<Path>) -> Result<SettingsApp, OmniSttErrors> {
-    let path: &Path = path.as_ref();
-    match std::fs::read(path) {
-        Ok(mut buf) => match toml::from_slice(&buf) {
-            Ok(s) => Ok(s),
-            Err(err) => Ok(recover_from_broken(path, &mut buf, err)),
+fn read_with_retries(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && attempt < READ_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(READ_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn load_or_default(path: &Path) -> Loaded {
+    let settings = match read_with_retries(path) {
+        Ok(content) => match toml::from_slice(&content) {
+            Ok(settings) => settings,
+            Err(err) => return recover_from_broken(path, &content, err),
         },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let settings = SettingsApp::default();
@@ -61,12 +90,20 @@ fn get_settings_or_default(path: impl AsRef<Path>) -> Result<SettingsApp, OmniSt
                 let _ = std::fs::write(path, content);
             }
             tracing::info!("Config isn't found. Created a new file {:?}", path);
-            Ok(settings)
+            settings
         }
         Err(e) => {
             tracing::error!("Failed to read config at {:?}: {}", path, e);
-            Ok(SettingsApp::default())
+            return Loaded {
+                settings: SettingsApp::default(),
+                unread: true,
+            };
         }
+    };
+
+    Loaded {
+        settings,
+        unread: false,
     }
 }
 
@@ -83,12 +120,17 @@ pub struct SettingsManager {
     pub settings: SettingsApp,
     path: PathBuf,
     saved_settings: SettingsApp,
+    /// The file on disk was never read; see `Loaded::unread`.
+    unread: bool,
 }
 
 impl SettingsManager {
     pub fn new(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
-        let mut settings = get_settings_or_default(&path).unwrap_or_default();
+        let Loaded {
+            mut settings,
+            unread,
+        } = load_or_default(&path);
         let file_key = std::mem::take(&mut settings.provider.soniox.api_key);
         let stored = keystore::load();
         let key_storage = match &stored {
@@ -117,6 +159,7 @@ impl SettingsManager {
             settings,
             key_storage,
             saved_settings,
+            unread,
         };
 
         if migrate {
@@ -140,7 +183,24 @@ impl SettingsManager {
         self.settings != self.saved_settings
     }
 
+    /// True when the settings in use are defaults standing in for a config that
+    /// exists but could not be read.
+    pub fn is_unread(&self) -> bool {
+        self.unread
+    }
+
     pub fn save(&mut self) -> Result<(), OmniSttErrors> {
+        // The write is atomic, but that only means the old content is replaced
+        // whole. Nobody has seen that content yet, so keep a copy of it.
+        if self.unread {
+            match std::fs::copy(&self.path, backup_path(&self.path)) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            self.unread = false;
+        }
+
         let mut to_write = self.settings.clone();
 
         match self.key_storage {
@@ -167,7 +227,7 @@ impl SettingsManager {
     }
 
     fn remove_backup(&self) {
-        let backup = self.path.with_extension("toml.bak");
+        let backup = backup_path(&self.path);
         if backup.exists() {
             tracing::warn!(
                 "Removing {} — it may contain a plaintext API key",

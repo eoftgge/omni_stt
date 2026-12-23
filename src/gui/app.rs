@@ -44,9 +44,14 @@ impl SubtitlesApp {
         tray: AppTray,
         hide_during_restyle: bool,
     ) -> Self {
+        let mut toasts = Toasts::default();
+        if settings_manager.is_unread() {
+            toasts.error("Could not read omni.toml, using default settings for now");
+        }
+
         Self {
             store: TranscriptionStore::new(settings_manager.settings.ui.max_blocks),
-            toasts: Toasts::default(),
+            toasts,
             state_manager: StateManager::new(hide_during_restyle),
             frame_counter: 0,
             screen: SettingsScreen::new(),
@@ -215,7 +220,11 @@ impl App for SubtitlesApp {
 
 impl Drop for SubtitlesApp {
     fn drop(&mut self) {
-        if let Err(e) = self.settings_manager.save() {
+        // Only what the user changed: writing regardless would put defaults over
+        // a config that failed to load.
+        if self.settings_manager.is_unsaved_changes()
+            && let Err(e) = self.settings_manager.save()
+        {
             tracing::error!("Failed to save settings on exit: {e}");
         }
 
