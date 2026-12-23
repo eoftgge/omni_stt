@@ -29,7 +29,21 @@ pub struct MixerInput {
 struct Source {
     input: MixerInput,
     pending: VecDeque<i16>,
+    /// The capture has failed. It may still deliver, see `MixerInput::lost`.
     closed: bool,
+    /// Its channel is closed too, so nothing more will come.
+    disconnected: bool,
+}
+
+impl Source {
+    fn new(input: MixerInput) -> Self {
+        Self {
+            input,
+            pending: VecDeque::with_capacity(MAX_PENDING),
+            closed: false,
+            disconnected: false,
+        }
+    }
 }
 
 /// Sums any number of captures into the single stream the worker reads.
@@ -42,6 +56,8 @@ struct Source {
 /// padded with silence, and the chunk goes out regardless.
 pub struct AudioMixer {
     sources: Vec<Source>,
+    /// Captures opened while running, in place of lost ones.
+    rx_inputs: Receiver<MixerInput>,
     rx_recycle: Receiver<AudioSample>,
     tx_audio: Sender<AudioSample>,
 }
@@ -49,20 +65,13 @@ pub struct AudioMixer {
 impl AudioMixer {
     pub fn new(
         inputs: Vec<MixerInput>,
+        rx_inputs: Receiver<MixerInput>,
         rx_recycle: Receiver<AudioSample>,
         tx_audio: Sender<AudioSample>,
     ) -> Self {
-        let sources = inputs
-            .into_iter()
-            .map(|input| Source {
-                input,
-                pending: VecDeque::with_capacity(MAX_PENDING),
-                closed: false,
-            })
-            .collect();
-
         Self {
-            sources,
+            sources: inputs.into_iter().map(Source::new).collect(),
+            rx_inputs,
             rx_recycle,
             tx_audio,
         }
@@ -78,6 +87,9 @@ impl AudioMixer {
         loop {
             tick.tick().await;
 
+            while let Ok(input) = self.rx_inputs.try_recv() {
+                self.sources.push(Source::new(input));
+            }
             if self.drain_sources() {
                 tracing::info!("Every capture source has ended, stopping the mixer");
                 return;
@@ -99,6 +111,8 @@ impl AudioMixer {
                     *sample = sample.saturating_add(value);
                 }
             }
+            self.sources
+                .retain(|source| !source.disconnected || !source.pending.is_empty());
 
             if self.tx_audio.send(chunk).await.is_err() {
                 return;
@@ -128,12 +142,13 @@ impl AudioMixer {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         ended = true;
+                        source.disconnected = true;
                         break;
                     }
                 }
             }
             if ended && !source.closed {
-                tracing::info!("A capture source ended, the rest keep going");
+                tracing::info!("A capture source ended");
                 source.closed = true;
             }
         }

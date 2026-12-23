@@ -2,6 +2,7 @@
 mod tests;
 
 use crate::SETTINGS_WINDOW_SIZE;
+use crate::audio::captures::STABLE_RUN;
 use crate::audio::device::{AvailableDevice, MappableAvailableDevices};
 use crate::errors::OmniSttErrors;
 use crate::event::StopReason;
@@ -21,10 +22,6 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 /// system calls, and a switch to or from a projector takes Windows a second or
 /// two anyway.
 const SCREEN_CHECK_INTERVAL: Duration = Duration::from_secs(2);
-
-/// A pipeline that ran this long was healthy, so the next audio loss is a new
-/// one and waits from the shortest delay again.
-const STABLE_RUN: Duration = Duration::from_secs(30);
 
 /// Windows keeps a per-window GDI redirection surface alongside the real
 /// composition, and resizing a layered window from small-and-opaque to

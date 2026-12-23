@@ -103,6 +103,14 @@ impl AvailableDevice {
         Ok(supported.config())
     }
 
+    /// The entry that would select this device in `omni.toml`.
+    pub fn source(&self) -> AudioSource {
+        AudioSource {
+            kind: self.kind,
+            id: self.id.clone(),
+        }
+    }
+
     pub fn into_inner(self) -> Device {
         self.inner
     }

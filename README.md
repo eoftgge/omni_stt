@@ -39,7 +39,8 @@ The tray icon brings settings back and closes the app.
 The list in **Settings → Audio** shows every device the system has, grouped into
 **System audio** - what a device is playing - and **Microphone** - what it
 hears. Tick as many as you like; they are mixed together and recognized as one
-stream.
+stream. If a ticked device is unplugged, the others keep going, and it rejoins by
+itself within about 15 seconds of coming back.
 
 Two useful combinations:
 

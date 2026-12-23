@@ -1,3 +1,4 @@
+pub mod captures;
 pub mod device;
 pub mod mixer;
 pub mod resample;
