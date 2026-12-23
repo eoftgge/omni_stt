@@ -6,8 +6,8 @@ pub enum PipelineEvent {
     Transcript(TranscriptData),
     Interim(Vec<TranscriptData>),
     Warning(String),
-    /// One capture died mid-session and cpal will not bring it back. The others,
-    /// if there are any, keep going.
+    /// One capture died mid-session. The others, if there are any, keep going,
+    /// and it is opened again once its device is back.
     AudioLost(String),
     /// Always the last event: nothing more will be recognised until the
     /// pipeline is started again.
