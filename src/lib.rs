@@ -3,6 +3,7 @@ pub mod crash;
 pub mod errors;
 pub mod event;
 pub mod gui;
+pub mod instance;
 pub mod logger;
 pub mod pipeline;
 pub mod settings;
