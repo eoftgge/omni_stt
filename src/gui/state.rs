@@ -5,7 +5,7 @@ use crate::SETTINGS_WINDOW_SIZE;
 use crate::audio::captures::STABLE_RUN;
 use crate::audio::device::{AvailableDevice, MappableAvailableDevices};
 use crate::errors::OmniSttErrors;
-use crate::event::StopReason;
+use crate::event::{PipelineEvent, StopReason};
 use crate::gui::monitor;
 use crate::gui::tray::TrayStatus;
 use crate::pipeline::Pipeline;
@@ -15,6 +15,7 @@ use crate::stt::worker::backoff;
 use crate::subtitles::store::TranscriptionStore;
 use eframe::egui::{Context, Pos2, ViewportCommand, Visuals, WindowLevel};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -22,6 +23,10 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 /// system calls, and a switch to or from a projector takes Windows a second or
 /// two anyway.
 const SCREEN_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long a pipeline the user has stopped may take to hand over the last
+/// words: a little more than the worker's own `DRAIN_TIMEOUT`.
+const FINISH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Windows keeps a per-window GDI redirection surface alongside the real
 /// composition, and resizing a layered window from small-and-opaque to
@@ -113,6 +118,29 @@ pub struct StateManager {
     next_screen_check: Instant,
     /// Restarts in a row since audio last worked; 0 while nothing is wrong.
     audio_attempts: u32,
+    /// Stopped by the user, with the last words still on their way.
+    finishing: Option<Finishing>,
+}
+
+struct Finishing {
+    pipeline: Pipeline,
+    deadline: Instant,
+}
+
+impl Finishing {
+    /// False once nothing more will come.
+    fn poll(&mut self, store: &mut TranscriptionStore) -> bool {
+        loop {
+            match self.pipeline.receiver.try_recv() {
+                Ok(PipelineEvent::Transcript(data)) => store.update(data),
+                Ok(PipelineEvent::Interim(segments)) => store.update_interim(segments),
+                Ok(PipelineEvent::Connected(_)) => store.ensure_separator(),
+                Ok(PipelineEvent::Stopped(_)) | Err(TryRecvError::Disconnected) => return false,
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return Instant::now() < self.deadline,
+            }
+        }
+    }
 }
 
 pub enum LoadingOutcome {
@@ -210,6 +238,7 @@ impl StateManager {
             screens: None,
             next_screen_check: Instant::now(),
             audio_attempts: 0,
+            finishing: None,
         }
     }
 
@@ -230,16 +259,19 @@ impl StateManager {
 
         match resolved {
             PendingState::Settings => {
-                store.finish();
+                self.begin_finishing(store);
                 devices.refresh();
                 apply_settings_window(ctx);
                 if let Some(origin) = self.settings_origin.take() {
                     monitor::restore(ctx, origin);
                 }
                 self.screens = None;
-                self.app_state = AppState::Settings;
             }
             PendingState::Overlay => {
+                // Two pipelines must not write to one store.
+                if self.finishing.take().is_some() {
+                    store.finish();
+                }
                 store.resize(settings.ui.max_blocks);
                 self.audio_attempts = 0;
 
@@ -259,6 +291,45 @@ impl StateManager {
             }
         }
         Ok(())
+    }
+
+    /// Leaves whatever is running for the settings. The last words are waited
+    /// for in the background: the window switches at once.
+    fn begin_finishing(&mut self, store: &mut TranscriptionStore) {
+        match std::mem::replace(&mut self.app_state, AppState::Settings) {
+            AppState::Overlay(Overlay::Running { pipeline, .. }) => {
+                pipeline.finish();
+                self.finishing = Some(Finishing {
+                    pipeline,
+                    deadline: Instant::now() + FINISH_TIMEOUT,
+                });
+            }
+            _ if self.finishing.is_none() => store.finish(),
+            _ => {}
+        }
+    }
+
+    pub fn poll_finishing(&mut self, ctx: &Context, store: &mut TranscriptionStore) {
+        let Some(finishing) = &mut self.finishing else {
+            return;
+        };
+        if finishing.poll(store) {
+            ctx.request_repaint_after(finishing.deadline.saturating_duration_since(Instant::now()));
+        } else {
+            self.finishing = None;
+            store.finish();
+        }
+    }
+
+    /// The same on exit, where there is no next frame to wait for.
+    pub fn finish_now(&mut self, store: &mut TranscriptionStore) {
+        self.begin_finishing(store);
+        if let Some(mut finishing) = self.finishing.take() {
+            while finishing.poll(store) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            store.finish();
+        }
     }
 
     pub fn poll_loading(

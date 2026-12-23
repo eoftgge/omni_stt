@@ -10,6 +10,7 @@ use omni_stt::gui::app::SubtitlesApp;
 use omni_stt::gui::fonts::setup_custom_fonts;
 use omni_stt::gui::theme::apply_theme;
 use omni_stt::gui::tray::AppTray;
+use omni_stt::instance::{self, InstanceLock};
 use omni_stt::logger::setup_tracing;
 use omni_stt::settings::{SettingsManager, logging_settings};
 use omni_stt::subtitles::transcript;
@@ -149,7 +150,7 @@ fn user_data_dir() -> Option<PathBuf> {
     }
 }
 
-fn run() -> Result<(), OmniSttErrors> {
+fn run(lock: InstanceLock) -> Result<(), OmniSttErrors> {
     let general = logging_settings(CONFIG_PATH);
     let tracing_control = setup_tracing(general.level(), general.log_to_file, general);
     if !transcript::is_local_offset_known() {
@@ -228,8 +229,12 @@ fn run() -> Result<(), OmniSttErrors> {
     );
     if let Err(e) = res {
         tracing::error!("err: {}", e);
-        if !crash::has_started() && relaunch_with_other_backends() {
-            return Ok(());
+        if !crash::has_started() {
+            // The new process needs it.
+            drop(lock);
+            if relaunch_with_other_backends() {
+                return Ok(());
+            }
         }
         return Err(OmniSttErrors::Internal(e.to_string()));
     }
@@ -267,7 +272,12 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("Should be able to get rt main thread");
     let _e = rt.enter();
 
-    if let Err(err) = run() {
+    let Some(lock) = instance::acquire() else {
+        instance::report_already_running();
+        return;
+    };
+
+    if let Err(err) = run(lock) {
         eprintln!("OmniSTT {:?}", err);
         crash::report(&err.to_string());
         std::process::exit(1);

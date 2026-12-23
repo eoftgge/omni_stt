@@ -21,6 +21,9 @@ const POOL_CAPACITY: usize = 2048;
 pub struct Pipeline {
     pub receiver: Receiver<PipelineEvent>,
 
+    /// Stops the captures alone; see `finish`.
+    captures: CancellationToken,
+
     /// Cancels the captures, the worker and the event proxy. They select on
     /// this token, so there is nothing left to abort by hand. The mixer watches
     /// no token: it ends on its next tick, once the captures feeding it are
@@ -46,7 +49,8 @@ impl Pipeline {
         let cancel = CancellationToken::new();
         let worker_cancel = cancel.clone();
         let proxy_cancel = cancel.clone();
-        let captures_cancel = cancel.clone();
+        let captures_cancel = cancel.child_token();
+        let captures_stop = captures_cancel.clone();
 
         let (tx_worker, mut rx_worker) = channel::<PipelineEvent>(128);
         let (tx_event, rx_event) = channel::<PipelineEvent>(128);
@@ -149,8 +153,26 @@ impl Pipeline {
         });
         Ok(Self {
             receiver: rx_event,
+            captures: captures_stop,
             _shutdown: cancel.drop_guard(),
         })
+    }
+
+    /// Stops listening, but lets the words already spoken come through.
+    /// `Stopped` follows once they have.
+    pub fn finish(&self) {
+        self.captures.cancel();
+    }
+
+    /// A pipeline with nothing behind it but the given end of its events.
+    #[cfg(test)]
+    pub(crate) fn fake(receiver: Receiver<PipelineEvent>) -> Self {
+        let cancel = CancellationToken::new();
+        Self {
+            receiver,
+            captures: cancel.child_token(),
+            _shutdown: cancel.drop_guard(),
+        }
     }
 }
 

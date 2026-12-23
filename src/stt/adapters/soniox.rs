@@ -12,7 +12,9 @@ use tungstenite::{Bytes, Message};
 
 use crate::errors::OmniSttErrors;
 use crate::event::{PipelineError, PipelineEvent, TranscriptData};
-use crate::stt::adapters::soniox::types::{SonioxTranscriptionError, SonioxTranscriptionToken};
+use crate::stt::adapters::soniox::types::{
+    SonioxTranscriptionError, SonioxTranscriptionResponse, SonioxTranscriptionToken,
+};
 use crate::stt::prelude::{SttBackend, SttSession};
 use connection::SonioxConnection;
 use session::{SonioxSessionReader, SonioxSessionWriter};
@@ -28,6 +30,9 @@ const MODEL: &str = "stt-rt-v6";
 const FINALIZE: &str = r#"{"type":"finalize"}"#;
 /// Comes back as a token once `FINALIZE` is done. Not something anyone said.
 const FINALIZED_MARKER: &str = "<fin>";
+/// Ends the stream. It has to be a text frame: an empty binary one is just
+/// audio of no length.
+const END_OF_STREAM: &str = "";
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -51,6 +56,17 @@ fn classify_api_error(err: SonioxTranscriptionError) -> PipelineError {
         PipelineError::RecoverableAPIError(err.error_message)
     } else {
         PipelineError::FatalAPIError(err.error_message)
+    }
+}
+
+fn push_response_events(
+    response: SonioxTranscriptionResponse,
+    queue: &mut VecDeque<PipelineEvent>,
+) {
+    push_token_events(response.tokens, queue);
+    // The server closes the connection right after this one.
+    if response.finished == Some(true) {
+        queue.push_back(PipelineEvent::Disconnected);
     }
 }
 
@@ -141,24 +157,26 @@ impl SonioxBackend {
 #[async_trait]
 impl SttBackend for SonioxBackend {
     async fn connect(&self) -> Result<Box<dyn SttSession>, PipelineError> {
-        let conn = SonioxConnection::connect(URL)
+        let session = SonioxSession::open(URL, &self.request)
             .await
             .map_err(classify_connect_error)?;
-        let (writer, reader) = conn
-            .into_session(&self.request)
-            .await
-            .map_err(classify_connect_error)?;
-
-        Ok(Box::new(SonioxSession {
-            writer,
-            reader,
-            event_queue: VecDeque::new(),
-            deadline: tokio::time::Instant::now() + READ_TIMEOUT,
-        }))
+        Ok(Box::new(session))
     }
 }
 
 impl SonioxSession {
+    async fn open(url: &str, request: &SonioxTranscriptionRequest) -> Result<Self, OmniSttErrors> {
+        let conn = SonioxConnection::connect(url).await?;
+        let (writer, reader) = conn.into_session(request).await?;
+
+        Ok(Self {
+            writer,
+            reader,
+            event_queue: VecDeque::new(),
+            deadline: tokio::time::Instant::now() + READ_TIMEOUT,
+        })
+    }
+
     async fn handle_ws_message(
         &mut self,
         msg: Message,
@@ -192,7 +210,7 @@ impl SonioxSession {
 
         match parsed_msg {
             SonioxTranscriptionMessage::Response(r) => {
-                push_token_events(r.tokens, &mut self.event_queue);
+                push_response_events(r, &mut self.event_queue);
                 Ok(self.event_queue.pop_front())
             }
             SonioxTranscriptionMessage::Error(e) => Err(classify_api_error(e)),
@@ -246,6 +264,14 @@ impl SttSession for SonioxSession {
             .send_text(FINALIZE)
             .await
             .map_err(|_| PipelineError::ConnectionLost)
+    }
+
+    async fn finish(&mut self) -> Result<bool, PipelineError> {
+        self.writer
+            .send_text(END_OF_STREAM)
+            .await
+            .map_err(|_| PipelineError::ConnectionLost)?;
+        Ok(true)
     }
 
     fn idle_timeout(&self) -> Option<std::time::Duration> {

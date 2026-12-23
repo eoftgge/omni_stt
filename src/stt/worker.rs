@@ -40,6 +40,9 @@ const FINALIZE_SILENCE: Duration = Duration::from_secs(1);
 const FINALIZE_SILENCE_CHUNKS: usize =
     (FINALIZE_SILENCE.as_millis() / CHUNK_PERIOD.as_millis()) as usize;
 
+/// How long the last words may take to come back once the audio has ended.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
 pub struct GenericSttWorker {
     rx_audio: Receiver<AudioSample>,
     tx_recycle: Sender<AudioSample>,
@@ -115,7 +118,10 @@ impl GenericSttWorker {
             flag_first_connection = false;
 
             match self.run_session_loop(&mut session).await {
-                StreamAction::AudioEnded => return Ok(()),
+                StreamAction::AudioEnded => {
+                    self.drain(&mut session).await;
+                    return Ok(());
+                }
                 StreamAction::Fail(e) => return Err(e),
                 StreamAction::Idle => {
                     retry_count = 0;
@@ -219,6 +225,29 @@ impl GenericSttWorker {
                     return StreamAction::Idle;
                 }
             }
+        }
+    }
+
+    /// Passes on what the provider still owes for the audio already sent. It
+    /// is a second or so behind, so without this a stop in mid-sentence would
+    /// lose the last words.
+    async fn drain(&self, session: &mut Box<dyn SttSession>) {
+        let rest = async {
+            if !matches!(session.finish().await, Ok(true)) {
+                return;
+            }
+            loop {
+                match session.recv_event().await {
+                    Ok(event @ (PipelineEvent::Transcript(_) | PipelineEvent::Interim(_))) => {
+                        let _ = self.tx_event.send(event).await;
+                    }
+                    Ok(PipelineEvent::Disconnected) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        };
+        if timeout(DRAIN_TIMEOUT, rest).await.is_err() {
+            tracing::warn!("The last words did not arrive within {DRAIN_TIMEOUT:?}");
         }
     }
 

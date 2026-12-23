@@ -276,3 +276,77 @@ async fn each_phrase_is_settled_once_after_a_real_pause() {
 
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
+
+/// Owes one more phrase when the audio ends.
+struct OwingSession {
+    owed: VecDeque<PipelineEvent>,
+    finished: bool,
+}
+
+#[async_trait]
+impl SttSession for OwingSession {
+    async fn send(&mut self, _audio: &[u8]) -> Result<(), PipelineError> {
+        Ok(())
+    }
+
+    async fn recv_event(&mut self) -> Result<PipelineEvent, PipelineError> {
+        if self.finished
+            && let Some(event) = self.owed.pop_front()
+        {
+            return Ok(event);
+        }
+        std::future::pending().await
+    }
+
+    async fn finish(&mut self) -> Result<bool, PipelineError> {
+        self.finished = true;
+        Ok(true)
+    }
+}
+
+struct OwingBackend {
+    says_goodbye: bool,
+}
+
+#[async_trait]
+impl SttBackend for OwingBackend {
+    async fn connect(&self) -> Result<Box<dyn SttSession>, PipelineError> {
+        let mut owed = VecDeque::from([PipelineEvent::Transcript(crate::event::TranscriptData {
+            text: "last words".into(),
+            speaker: None,
+        })]);
+        if self.says_goodbye {
+            owed.push_back(PipelineEvent::Disconnected);
+        }
+        Ok(Box::new(OwingSession {
+            owed,
+            finished: false,
+        }))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_words_come_through_after_the_audio_ends() {
+    for says_goodbye in [true, false] {
+        let (tx_audio, rx_audio) = tokio::sync::mpsc::channel(4);
+        let (tx_recycle, _rx_recycle) = tokio::sync::mpsc::channel(4);
+        let (tx_event, mut rx_event) = tokio::sync::mpsc::channel(16);
+        let backend = Box::new(OwingBackend { says_goodbye });
+        let worker = GenericSttWorker::new(rx_audio, tx_recycle, tx_event, 0, 100, backend);
+        tx_audio.send(vec![1000; 8]).await.unwrap();
+        drop(tx_audio);
+
+        let started = tokio::time::Instant::now();
+        assert!(worker.run().await.is_ok());
+
+        assert!(started.elapsed() <= DRAIN_TIMEOUT + Duration::from_millis(10));
+        assert!(matches!(
+            rx_event.recv().await,
+            Some(PipelineEvent::Connected(_))
+        ));
+        assert!(matches!(
+            rx_event.recv().await,
+            Some(PipelineEvent::Transcript(data)) if data.text == "last words"
+        ));
+    }
+}

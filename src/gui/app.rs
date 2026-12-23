@@ -86,7 +86,11 @@ impl App for SubtitlesApp {
                     self.toasts.info("Restarting subtitles...");
                     state_manager.switch(PendingState::Overlay)
                 }
-                TrayAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                TrayAction::Quit => {
+                    // The last words may keep the process for another second.
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             },
             Some(Err(e)) => {
                 tracing::error!("Tray unavailable: {e}");
@@ -104,6 +108,7 @@ impl App for SubtitlesApp {
             self.toasts.error(format!("{err:?}"));
         }
 
+        state_manager.poll_finishing(ctx, &mut self.store);
         match state_manager.poll_loading(ctx, &settings.ui) {
             Ok(LoadingOutcome::Ready) => self.toasts.info("Starting subtitles overlay..."),
             Ok(_) => {}
@@ -228,7 +233,7 @@ impl Drop for SubtitlesApp {
             tracing::error!("Failed to save settings on exit: {e}");
         }
 
-        self.store.finish();
+        self.state_manager.finish_now(&mut self.store);
         for block in self.store.take_completed() {
             if let Some(writer) = &mut self.transcript {
                 writer.write(&block);
