@@ -157,6 +157,19 @@ fn run() -> Result<(), OmniSttErrors> {
     let settings_manager = SettingsManager::new(CONFIG_PATH);
     let mut wgpu_configuration = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(ref mut setup) = wgpu_configuration.wgpu_setup {
+        // By default wgpu also brings up Vulkan and GL, and their drivers stay
+        // loaded for the whole session, tens of megabytes for nothing. DX12 is
+        // on every Windows this runs on. `WGPU_BACKEND=vulkan` still overrides.
+        if cfg!(windows) && wgpu::Backends::from_env().is_none() {
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        }
+        // The default hint reserves GPU memory in blocks of 64 to 256 MB,
+        // sized for games; a few lines of text never fill the first one.
+        let describe_device = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..describe_device(adapter)
+        });
         // A DXGI swapchain made from the HWND is always opaque; one made from a
         // DirectComposition visual is not, on any GPU. The environment variable
         // `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` still switches back.
