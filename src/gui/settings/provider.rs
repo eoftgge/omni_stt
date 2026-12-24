@@ -1,13 +1,17 @@
 use super::layout::{label, row, section, settings_grid};
+use crate::gui::theme;
 use crate::settings::KeyStorage;
 use crate::settings::languages::LanguageHint;
 use crate::settings::provider::{
     ProviderType, SettingsProvider, SonioxSettings, VoskSettings, VoxtralDelay, VoxtralSettings,
 };
 use crate::stt::adapters::probe::{LibraryProbe, ProbeStatus};
+use crate::stt::adapters::voxtral::ffi::EngineApi;
+use crate::stt::adapters::voxtral::setup::{Needed, Setup, SetupEvent, default_dir};
 use eframe::egui::{self, Checkbox, Color32, ComboBox, Context, RichText, TextEdit, Ui};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
@@ -16,6 +20,7 @@ enum PickTarget {
     VoskLibrary,
     VoxtralModel,
     VoxtralLibrary,
+    VoxtralDownloads,
 }
 
 #[derive(Default)]
@@ -31,7 +36,9 @@ impl FilePicker {
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             let handle = match target {
-                PickTarget::VoskModel => rfd::AsyncFileDialog::new().pick_folder().await,
+                PickTarget::VoskModel | PickTarget::VoxtralDownloads => {
+                    rfd::AsyncFileDialog::new().pick_folder().await
+                }
                 PickTarget::VoskLibrary | PickTarget::VoxtralLibrary => {
                     rfd::AsyncFileDialog::new().pick_file().await
                 }
@@ -59,6 +66,7 @@ impl FilePicker {
                     PickTarget::VoskLibrary => provider.vosk.library_path = picked,
                     PickTarget::VoxtralModel => provider.voxtral.model_path = picked,
                     PickTarget::VoxtralLibrary => provider.voxtral.library_path = picked,
+                    PickTarget::VoxtralDownloads => provider.voxtral.download_dir = picked,
                 }
                 self.pending = None;
             }
@@ -79,10 +87,11 @@ pub(super) fn ui_section_provider(
     settings_provider: &mut SettingsProvider,
     key_storage: &KeyStorage,
     vosk_probe: &mut LibraryProbe,
-    voxtral_probe: &mut LibraryProbe,
+    voxtral_screen: &mut VoxtralScreen,
     file_picker: &mut FilePicker,
 ) {
     file_picker.poll(settings_provider);
+    voxtral_screen.poll(&mut settings_provider.voxtral);
     section(ui, None, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(
@@ -114,7 +123,7 @@ pub(super) fn ui_section_provider(
             ProviderType::Voxtral => ui_voxtral_settings(
                 ui,
                 &mut settings_provider.voxtral,
-                voxtral_probe,
+                voxtral_screen,
                 file_picker,
             ),
         }
@@ -247,12 +256,59 @@ fn ui_vosk_settings(
     });
 }
 
+/// What the Voxtral settings keep between frames.
+pub struct VoxtralScreen {
+    probe: LibraryProbe,
+    setup: Option<Setup>,
+    error: Option<String>,
+}
+
+impl Default for VoxtralScreen {
+    fn default() -> Self {
+        Self {
+            probe: LibraryProbe::new(|path| EngineApi::load(path).map(|_| ())),
+            setup: None,
+            error: None,
+        }
+    }
+}
+
+impl VoxtralScreen {
+    /// Fills in the paths of what has been downloaded, also while another
+    /// provider is shown.
+    fn poll(&mut self, voxtral: &mut VoxtralSettings) {
+        while let Some(event) = self.setup.as_mut().and_then(Setup::poll) {
+            match event {
+                SetupEvent::Library(path) => voxtral.library_path = path,
+                SetupEvent::Model(path) => voxtral.model_path = path,
+                SetupEvent::Ended(error) => {
+                    self.setup = None;
+                    self.error = error;
+                }
+            }
+        }
+    }
+}
+
 fn ui_voxtral_settings(
     ui: &mut Ui,
     voxtral: &mut VoxtralSettings,
-    probe: &mut LibraryProbe,
+    screen: &mut VoxtralScreen,
     file_picker: &mut FilePicker,
 ) {
+    let ctx = ui.ctx().clone();
+    let VoxtralScreen {
+        probe,
+        setup,
+        error,
+    } = screen;
+    let library = probe.check(&voxtral.library_path, move || ctx.request_repaint());
+    let needed = Needed {
+        model: !is_voxtral_model(&voxtral.model_path),
+        library: matches!(library, ProbeStatus::Ready(Err(_))),
+    }
+    .downloadable();
+
     settings_grid("voxtral_grid").show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             label(ui, "Model:");
@@ -282,11 +338,29 @@ fn ui_voxtral_settings(
                 PickTarget::VoxtralLibrary,
                 file_picker,
             );
-            let ctx = ui.ctx().clone();
-            let status = probe.check(&voxtral.library_path, move || ctx.request_repaint());
-            ui_engine_hint(ui, status);
+            ui_engine_hint(ui, library);
         });
         ui.end_row();
+
+        if setup.is_some() || !needed.is_nothing() {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                label(ui, "Download to:");
+            });
+            ui.vertical(|ui| {
+                ui.add_enabled_ui(setup.is_none(), |ui| {
+                    ui_path(
+                        ui,
+                        &mut voxtral.download_dir,
+                        &default_dir().display().to_string(),
+                        "Pick the folder to download to",
+                        PickTarget::VoxtralDownloads,
+                        file_picker,
+                    );
+                });
+                ui_voxtral_download(ui, &voxtral.download_dir, needed, setup, error);
+            });
+            ui.end_row();
+        }
 
         label(ui, "Delay:");
         ComboBox::from_id_salt("voxtral_delay")
@@ -299,6 +373,86 @@ fn ui_voxtral_settings(
             });
         ui.end_row();
     });
+}
+
+fn ui_voxtral_download(
+    ui: &mut Ui,
+    dir: &Path,
+    needed: Needed,
+    setup: &mut Option<Setup>,
+    error: &mut Option<String>,
+) {
+    if let Some(setup) = setup {
+        let (done, total) = (setup.done(), setup.total());
+        let text = if setup.is_cancelled() {
+            "Stopping...".to_owned()
+        } else if done >= total {
+            "Checking...".to_owned()
+        } else {
+            format!(
+                "{} of {}, {}/s",
+                megabytes(done),
+                megabytes(total),
+                megabytes(setup.speed())
+            )
+        };
+        ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(235.0));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!setup.is_cancelled(), egui::Button::new("Cancel"))
+                .on_hover_text("What has been downloaded is kept for the next time")
+                .clicked()
+            {
+                setup.cancel();
+            }
+            ui.label(RichText::new(text).small().weak());
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        return;
+    }
+
+    let what = match (needed.model, needed.library) {
+        (true, true) => "Download model and library",
+        (true, false) => "Download model",
+        (false, _) => "Download library",
+    };
+    let button = egui::Button::new(format!("{what}, {}", megabytes(needed.size())))
+        .fill(theme::ACCENT)
+        .min_size(egui::vec2(235.0, 30.0));
+    if ui.add(button).clicked() {
+        let dir = if dir.as_os_str().is_empty() {
+            default_dir()
+        } else {
+            dir.to_path_buf()
+        };
+        let ctx = ui.ctx().clone();
+        *error = None;
+        *setup = Some(Setup::start(needed, dir, move || ctx.request_repaint()));
+    }
+    if let Some(error) = error {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("⚠ {error}"))
+                    .small()
+                    .color(Color32::from_rgb(220, 160, 60)),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// The way downloads are usually shown: 1 GB is 1000 MB.
+fn megabytes(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1e6;
+    if megabytes >= 1000.0 {
+        format!("{:.1} GB", megabytes / 1000.0)
+    } else {
+        format!("{megabytes:.0} MB")
+    }
+}
+
+fn is_voxtral_model(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "gguf") && path.is_file()
 }
 
 fn ui_path(
@@ -452,22 +606,21 @@ fn ui_library_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
 }
 
 fn ui_voxtral_model_hint(ui: &mut Ui, path: &Path) {
-    let gguf = path.extension().is_some_and(|ext| ext == "gguf");
-    if gguf && path.is_file() {
+    if is_voxtral_model(path) {
         ui.label(RichText::new("✔ Model file found").small().weak());
-        return;
-    }
-    if !path.as_os_str().is_empty() {
+    } else if path.as_os_str().is_empty() {
         ui.label(
-            RichText::new("⚠ Not a .gguf file")
+            RichText::new("Download it below or pick a .gguf file")
+                .small()
+                .weak(),
+        );
+    } else {
+        ui.label(
+            RichText::new("⚠ No .gguf file there")
                 .small()
                 .color(Color32::from_rgb(220, 160, 60)),
         );
     }
-    ui.hyperlink_to(
-        RichText::new("Get a model, Q4_K_M is enough").small(),
-        "https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
-    );
 }
 
 fn ui_engine_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
@@ -485,10 +638,6 @@ fn ui_engine_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
                     .color(Color32::from_rgb(220, 160, 60)),
             )
             .on_hover_text(reason);
-            ui.hyperlink_to(
-                RichText::new("Get version 0.6.0, the cpu-vulkan archive").small(),
-                "https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0",
-            );
         }
     }
 }

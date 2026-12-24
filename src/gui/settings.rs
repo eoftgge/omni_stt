@@ -11,7 +11,7 @@ use appearance::ui_section_appearance;
 use audio::ui_section_audio;
 use general::ui_section_general;
 use position::ui_section_position;
-use provider::{FilePicker, ui_section_provider};
+use provider::{FilePicker, VoxtralScreen, ui_section_provider};
 
 use crate::audio::device::MappableAvailableDevices;
 use crate::gui::monitor::Monitor;
@@ -22,7 +22,6 @@ use crate::settings::provider::ProviderType;
 use crate::settings::{SettingsApp, SettingsManager};
 use crate::stt::adapters::probe::LibraryProbe;
 use crate::stt::adapters::vosk::ffi::VoskApi;
-use crate::stt::adapters::voxtral::ffi::EngineApi;
 use eframe::egui::{self, Button, Margin, RichText, ScrollArea, Ui, vec2};
 use eframe::epaint::StrokeKind;
 use egui_toast::Toasts;
@@ -52,7 +51,7 @@ impl Tab {
 pub struct SettingsScreen {
     pub devices: MappableAvailableDevices,
     pub vosk_probe: LibraryProbe,
-    pub voxtral_probe: LibraryProbe,
+    pub voxtral: VoxtralScreen,
     pub file_picker: FilePicker,
     pub monitors: Vec<Monitor>,
     pub tab: Tab,
@@ -63,7 +62,7 @@ impl SettingsScreen {
         Self {
             devices: MappableAvailableDevices::from_default_host(),
             vosk_probe: LibraryProbe::new(|path| VoskApi::load(path).map(|_| ())),
-            voxtral_probe: LibraryProbe::new(|path| EngineApi::load(path).map(|_| ())),
+            voxtral: VoxtralScreen::default(),
             file_picker: FilePicker::default(),
             monitors: Monitor::list(),
             tab: Tab::default(),
@@ -112,7 +111,7 @@ pub fn show_settings_window(
                         &mut settings.provider,
                         key_storage,
                         &mut screen.vosk_probe,
-                        &mut screen.voxtral_probe,
+                        &mut screen.voxtral,
                         &mut screen.file_picker,
                     ),
                     Tab::Sources => ui_section_audio(ui, &mut settings.audio, &mut screen.devices),

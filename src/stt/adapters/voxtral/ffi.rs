@@ -223,7 +223,7 @@ fn open(path: &Path) -> Result<Library, libloading::Error> {
     unsafe { Library::new(path) }
 }
 
-fn lib_file_name() -> &'static str {
+pub(super) fn lib_file_name() -> &'static str {
     #[cfg(target_os = "windows")]
     return "transcribe.dll";
     #[cfg(target_os = "macos")]

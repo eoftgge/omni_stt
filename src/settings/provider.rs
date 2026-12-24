@@ -46,6 +46,9 @@ pub struct VoskSettings {
 pub struct VoxtralSettings {
     pub(crate) model_path: PathBuf,
     pub(crate) library_path: PathBuf,
+    /// Where the model and the library are downloaded to. Empty for the
+    /// `models` folder next to the config.
+    pub(crate) download_dir: PathBuf,
     pub(crate) delay: VoxtralDelay,
 }
 

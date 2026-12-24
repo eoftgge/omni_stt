@@ -1,6 +1,7 @@
 /target
 /logs
 /assets/models
+/models
 /transcripts
 /.idea
 soniox.toml

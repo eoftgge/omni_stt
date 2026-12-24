@@ -108,18 +108,21 @@ seconds and are usually enough for live subtitles.
 
 ### Setting up Voxtral
 
-1. **The engine library.** Take the archive for your platform from
-   [transcribe.cpp 0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0):
-   the `cpu-vulkan` one works on NVIDIA, AMD and Intel cards, on macOS it is
-   `metal`. Unpack it and point at `transcribe.dll` (`libtranscribe` elsewhere)
-   in *Settings → Speech → Library*. Keep the other files from the archive
-   beside it. Other versions are refused.
-
-2. **The model.** Download the `Q4_K_M` file, 2.8 GB, from
-   [Hugging Face](https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf)
-   and point at it in *Settings → Speech → Model*.
+Pick **Voxtral** in *Settings → Speech* and press **Download**. It fetches the
+model (2.8 GB) and the engine library, checks both and fills in the paths. They
+go to the `models` folder next to the config unless you choose another one. A
+download that was interrupted continues where it stopped.
 
 The first start can take half a minute, later ones a few seconds.
+
+To do it by hand, take the
+[transcribe.cpp 0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0)
+archive for your platform (`cpu-vulkan`, on macOS `metal`; other versions are
+refused) and a
+[model](https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf),
+of which `Q4_K_M` is enough. Point *Library* at `transcribe.dll`
+(`libtranscribe` elsewhere), keeping the other files from the archive beside it,
+and *Model* at the `.gguf` file.
 
 ## Saving transcripts
 
