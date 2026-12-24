@@ -1,7 +1,6 @@
 use crate::settings::anchor::Anchor;
-use crate::utils::deserialize_pair_as_i32;
 use eframe::egui::{Align2, Color32, Vec2, vec2};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 #[serde(default)]
@@ -58,4 +57,28 @@ impl SettingsUI {
             vec2(self.offset.0 as f32, self.offset.1 as f32),
         )
     }
+}
+
+fn deserialize_pair_as_i32<'de, D>(deserializer: D) -> Result<(i32, i32), D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Num {
+        Int(i32),
+        Float(f32),
+    }
+
+    impl Num {
+        fn into_i32(self) -> i32 {
+            match self {
+                Num::Int(v) => v,
+                Num::Float(v) => v.round() as i32,
+            }
+        }
+    }
+
+    let (a, b) = <(Num, Num)>::deserialize(deserializer)?;
+    Ok((a.into_i32(), b.into_i32()))
 }

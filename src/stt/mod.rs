@@ -1,6 +1,7 @@
 pub mod action;
 pub mod adapters;
 pub mod backend;
+pub mod download;
 pub mod factory;
 pub mod worker;
 

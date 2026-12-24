@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::download::{Asset, Failure, Progress, fetch};
+use crate::stt::download::{Asset, Failure, Progress, fetch};
 use flate2::read::GzDecoder;
 use std::fs::{self, File};
 use std::io::{Read, Write};

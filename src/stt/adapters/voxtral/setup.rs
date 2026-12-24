@@ -1,8 +1,8 @@
 //! Where Voxtral and its engine are downloaded from.
 
 use super::ffi::LIB_FILE_NAME;
-use crate::download::Asset;
 use crate::stt::adapters::setup::{Contents, Package};
+use crate::stt::download::Asset;
 
 pub static MODEL: Package = Package {
     asset: Asset {

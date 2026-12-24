@@ -8,8 +8,8 @@
 mod tests;
 
 use super::ffi::LIB_FILE_NAME;
-use crate::download::Asset;
 use crate::stt::adapters::setup::{Contents, Package};
+use crate::stt::download::Asset;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
 

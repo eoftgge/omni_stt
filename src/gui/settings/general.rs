@@ -1,5 +1,5 @@
 use super::layout::{label, row, section, settings_grid};
-use crate::logger::LEVELS;
+use crate::process::logger::LEVELS;
 use crate::settings::general::SettingsGeneral;
 use eframe::egui::{Checkbox, ComboBox, Slider, Ui};
 
