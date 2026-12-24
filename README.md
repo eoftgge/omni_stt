@@ -66,8 +66,8 @@ library archive together, it will not load without its neighbours.
   file a day in the `transcripts` folder.
 - **Linux:** to capture system audio, pick the monitor source listed under
   Microphone.
-- **macOS:** capturing system audio needs a virtual device such as BlackHole. Nobody
-  has tested this yet.
+- **macOS:** capturing system audio needs macOS 14.6 or newer. Allow it when the system
+  asks.
 
 ## Building
 
