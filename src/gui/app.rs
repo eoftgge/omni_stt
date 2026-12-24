@@ -3,6 +3,7 @@ use crate::gui::Notify;
 use crate::gui::overlay::draw_subtitles;
 use crate::gui::settings::{SettingsScreen, show_settings_window, start};
 use crate::gui::state::{AppState, LoadingOutcome, Overlay, PendingState, StateManager};
+use crate::gui::theme;
 use crate::gui::tray::{AppTray, TrayAction};
 use crate::logger::TracingControl;
 use crate::pipeline::Pipeline;
@@ -12,8 +13,8 @@ use crate::subtitles::store::TranscriptionStore;
 use crate::subtitles::transcript::TranscriptWriter;
 use eframe::App;
 use eframe::egui::{
-    Align, Area, Color32, Context, Id, Layout, Order, RichText, Ui, ViewportCommand, Visuals,
-    WindowLevel,
+    Align, Area, Button, Color32, Context, Id, Layout, Order, RichText, Ui, ViewportCommand,
+    Visuals, WindowLevel, vec2,
 };
 use egui_toast::{ToastKind, Toasts};
 use std::time::Duration;
@@ -24,6 +25,9 @@ const STOPPED_HINT: &str = "Subtitles are off. Restart them from the tray icon."
 
 /// How long the last subtitles stay up once nobody is speaking.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Roughly the text and the button of the loading screen, to centre them.
+const LOADING_HEIGHT: f32 = 80.0;
 
 pub struct SubtitlesApp {
     settings_manager: SettingsManager,
@@ -173,7 +177,8 @@ impl App for SubtitlesApp {
                 let pulse = 0.5 + 0.5 * ((t as f32) * 4.0).sin();
                 let alpha = (120.0 + pulse * 135.0) as u8;
 
-                ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() - LOADING_HEIGHT) / 2.0);
                     let dots = (t * 2.0) as usize % 4;
                     let text = format!("Loading model{}", ".".repeat(dots));
                     ui.label(
@@ -181,6 +186,13 @@ impl App for SubtitlesApp {
                             .size(20.0)
                             .color(Color32::from_white_alpha(alpha)),
                     );
+                    ui.add_space(16.0);
+                    let cancel = Button::new("Cancel")
+                        .min_size(vec2(120.0, 36.0))
+                        .fill(theme::HOVER);
+                    if ui.add(cancel).clicked() {
+                        state_manager.switch(PendingState::Settings);
+                    }
                 });
                 ui.ctx().request_repaint();
             }

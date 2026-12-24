@@ -1,17 +1,26 @@
 use super::layout::{label, row, section, settings_grid};
+use crate::gui::theme;
 use crate::settings::KeyStorage;
 use crate::settings::languages::LanguageHint;
-use crate::settings::provider::{ProviderType, SettingsProvider, SonioxSettings, VoskSettings};
-use crate::stt::adapters::vosk::probe::{ProbeStatus, VoskProbe};
+use crate::settings::provider::{
+    ProviderType, SettingsProvider, SonioxSettings, VoskSettings, VoxtralDelay, VoxtralSettings,
+};
+use crate::stt::adapters::probe::{LibraryProbe, ProbeStatus};
+use crate::stt::adapters::voxtral::ffi::EngineApi;
+use crate::stt::adapters::voxtral::setup::{Needed, Setup, SetupEvent, default_dir};
 use eframe::egui::{self, Checkbox, Color32, ComboBox, Context, RichText, TextEdit, Ui};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
 enum PickTarget {
     VoskModel,
     VoskLibrary,
+    VoxtralModel,
+    VoxtralLibrary,
+    VoxtralDownloads,
 }
 
 #[derive(Default)]
@@ -27,8 +36,18 @@ impl FilePicker {
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             let handle = match target {
-                PickTarget::VoskModel => rfd::AsyncFileDialog::new().pick_folder().await,
-                PickTarget::VoskLibrary => rfd::AsyncFileDialog::new().pick_file().await,
+                PickTarget::VoskModel | PickTarget::VoxtralDownloads => {
+                    rfd::AsyncFileDialog::new().pick_folder().await
+                }
+                PickTarget::VoskLibrary | PickTarget::VoxtralLibrary => {
+                    rfd::AsyncFileDialog::new().pick_file().await
+                }
+                PickTarget::VoxtralModel => {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Voxtral model", &["gguf"])
+                        .pick_file()
+                        .await
+                }
             };
             let _ = tx.send(handle.map(|h| h.path().to_path_buf()));
             ctx.request_repaint();
@@ -36,15 +55,18 @@ impl FilePicker {
         self.pending = Some((target, rx));
     }
 
-    fn poll(&mut self, vosk: &mut VoskSettings) {
+    fn poll(&mut self, provider: &mut SettingsProvider) {
         let Some((target, rx)) = &mut self.pending else {
             return;
         };
         match rx.try_recv() {
             Ok(Some(picked)) => {
                 match target {
-                    PickTarget::VoskModel => vosk.model_path = picked,
-                    PickTarget::VoskLibrary => vosk.library_path = picked,
+                    PickTarget::VoskModel => provider.vosk.model_path = picked,
+                    PickTarget::VoskLibrary => provider.vosk.library_path = picked,
+                    PickTarget::VoxtralModel => provider.voxtral.model_path = picked,
+                    PickTarget::VoxtralLibrary => provider.voxtral.library_path = picked,
+                    PickTarget::VoxtralDownloads => provider.voxtral.download_dir = picked,
                 }
                 self.pending = None;
             }
@@ -64,9 +86,12 @@ pub(super) fn ui_section_provider(
     ui: &mut Ui,
     settings_provider: &mut SettingsProvider,
     key_storage: &KeyStorage,
-    vosk_probe: &mut VoskProbe,
+    vosk_probe: &mut LibraryProbe,
+    voxtral_screen: &mut VoxtralScreen,
     file_picker: &mut FilePicker,
 ) {
+    file_picker.poll(settings_provider);
+    voxtral_screen.poll(&mut settings_provider.voxtral);
     section(ui, None, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(
@@ -79,6 +104,11 @@ pub(super) fn ui_section_provider(
                 ProviderType::Vosk,
                 "Vosk (Offline)",
             );
+            ui.selectable_value(
+                &mut settings_provider.active_type,
+                ProviderType::Voxtral,
+                "Voxtral (Offline, GPU)",
+            );
         });
 
         ui.separator();
@@ -90,6 +120,12 @@ pub(super) fn ui_section_provider(
             ProviderType::Vosk => {
                 ui_vosk_settings(ui, &mut settings_provider.vosk, vosk_probe, file_picker)
             }
+            ProviderType::Voxtral => ui_voxtral_settings(
+                ui,
+                &mut settings_provider.voxtral,
+                voxtral_screen,
+                file_picker,
+            ),
         }
     });
 }
@@ -156,10 +192,9 @@ fn ui_soniox_settings(ui: &mut Ui, soniox: &mut SonioxSettings, key_storage: &Ke
 fn ui_vosk_settings(
     ui: &mut Ui,
     vosk: &mut VoskSettings,
-    probe: &mut VoskProbe,
+    probe: &mut LibraryProbe,
     file_picker: &mut FilePicker,
 ) {
-    file_picker.poll(vosk);
     let busy = file_picker.is_busy();
 
     settings_grid("vosk_grid").show(ui, |ui| {
@@ -218,6 +253,235 @@ fn ui_vosk_settings(
             );
         });
         ui.end_row();
+    });
+}
+
+/// What the Voxtral settings keep between frames.
+pub struct VoxtralScreen {
+    probe: LibraryProbe,
+    setup: Option<Setup>,
+    error: Option<String>,
+}
+
+impl Default for VoxtralScreen {
+    fn default() -> Self {
+        Self {
+            probe: LibraryProbe::new(|path| EngineApi::load(path).map(|_| ())),
+            setup: None,
+            error: None,
+        }
+    }
+}
+
+impl VoxtralScreen {
+    /// Fills in the paths of what has been downloaded, also while another
+    /// provider is shown.
+    fn poll(&mut self, voxtral: &mut VoxtralSettings) {
+        while let Some(event) = self.setup.as_mut().and_then(Setup::poll) {
+            match event {
+                SetupEvent::Library(path) => voxtral.library_path = path,
+                SetupEvent::Model(path) => voxtral.model_path = path,
+                SetupEvent::Ended(error) => {
+                    self.setup = None;
+                    self.error = error;
+                }
+            }
+        }
+    }
+}
+
+fn ui_voxtral_settings(
+    ui: &mut Ui,
+    voxtral: &mut VoxtralSettings,
+    screen: &mut VoxtralScreen,
+    file_picker: &mut FilePicker,
+) {
+    let ctx = ui.ctx().clone();
+    let VoxtralScreen {
+        probe,
+        setup,
+        error,
+    } = screen;
+    let library = probe.check(&voxtral.library_path, move || ctx.request_repaint());
+    let needed = Needed {
+        model: !is_voxtral_model(&voxtral.model_path),
+        library: matches!(library, ProbeStatus::Ready(Err(_))),
+    }
+    .downloadable();
+
+    settings_grid("voxtral_grid").show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            label(ui, "Model:");
+        });
+        ui.vertical(|ui| {
+            ui_path(
+                ui,
+                &mut voxtral.model_path,
+                "",
+                "Pick the model file",
+                PickTarget::VoxtralModel,
+                file_picker,
+            );
+            ui_voxtral_model_hint(ui, &voxtral.model_path);
+        });
+        ui.end_row();
+
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            label(ui, "Library:");
+        });
+        ui.vertical(|ui| {
+            ui_path(
+                ui,
+                &mut voxtral.library_path,
+                "auto",
+                "Pick the transcribe library",
+                PickTarget::VoxtralLibrary,
+                file_picker,
+            );
+            ui_engine_hint(ui, library);
+        });
+        ui.end_row();
+
+        if setup.is_some() || !needed.is_nothing() {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                label(ui, "Download to:");
+            });
+            ui.vertical(|ui| {
+                ui.add_enabled_ui(setup.is_none(), |ui| {
+                    ui_path(
+                        ui,
+                        &mut voxtral.download_dir,
+                        &default_dir().display().to_string(),
+                        "Pick the folder to download to",
+                        PickTarget::VoxtralDownloads,
+                        file_picker,
+                    );
+                });
+                ui_voxtral_download(ui, &voxtral.download_dir, needed, setup, error);
+            });
+            ui.end_row();
+        }
+
+        label(ui, "Delay:");
+        ComboBox::from_id_salt("voxtral_delay")
+            .selected_text(voxtral.delay.to_string())
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for delay in VoxtralDelay::ALL {
+                    ui.selectable_value(&mut voxtral.delay, delay, delay.to_string());
+                }
+            });
+        ui.end_row();
+    });
+}
+
+fn ui_voxtral_download(
+    ui: &mut Ui,
+    dir: &Path,
+    needed: Needed,
+    setup: &mut Option<Setup>,
+    error: &mut Option<String>,
+) {
+    if let Some(setup) = setup {
+        let (done, total) = (setup.done(), setup.total());
+        let text = if setup.is_cancelled() {
+            "Stopping...".to_owned()
+        } else if done >= total {
+            "Checking...".to_owned()
+        } else {
+            format!(
+                "{} of {}, {}/s",
+                megabytes(done),
+                megabytes(total),
+                megabytes(setup.speed())
+            )
+        };
+        ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(235.0));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!setup.is_cancelled(), egui::Button::new("Cancel"))
+                .on_hover_text("What has been downloaded is kept for the next time")
+                .clicked()
+            {
+                setup.cancel();
+            }
+            ui.label(RichText::new(text).small().weak());
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        return;
+    }
+
+    let what = match (needed.model, needed.library) {
+        (true, true) => "Download model and library",
+        (true, false) => "Download model",
+        (false, _) => "Download library",
+    };
+    let button = egui::Button::new(format!("{what}, {}", megabytes(needed.size())))
+        .fill(theme::ACCENT)
+        .min_size(egui::vec2(235.0, 30.0));
+    if ui.add(button).clicked() {
+        let dir = if dir.as_os_str().is_empty() {
+            default_dir()
+        } else {
+            dir.to_path_buf()
+        };
+        let ctx = ui.ctx().clone();
+        *error = None;
+        *setup = Some(Setup::start(needed, dir, move || ctx.request_repaint()));
+    }
+    if let Some(error) = error {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("⚠ {error}"))
+                    .small()
+                    .color(Color32::from_rgb(220, 160, 60)),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// The way downloads are usually shown: 1 GB is 1000 MB.
+fn megabytes(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1e6;
+    if megabytes >= 1000.0 {
+        format!("{:.1} GB", megabytes / 1000.0)
+    } else {
+        format!("{megabytes:.0} MB")
+    }
+}
+
+fn is_voxtral_model(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "gguf") && path.is_file()
+}
+
+fn ui_path(
+    ui: &mut Ui,
+    path: &mut PathBuf,
+    hint: &str,
+    tooltip: &str,
+    target: PickTarget,
+    file_picker: &mut FilePicker,
+) {
+    ui.horizontal(|ui| {
+        let mut text = path.display().to_string();
+        if ui
+            .add(
+                TextEdit::singleline(&mut text)
+                    .desired_width(200.0)
+                    .hint_text(hint),
+            )
+            .changed()
+        {
+            *path = PathBuf::from(text);
+        }
+        if ui
+            .add_enabled(!file_picker.is_busy(), egui::Button::new("📂"))
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            file_picker.start(target, ui.ctx().clone());
+        }
     });
 }
 
@@ -337,6 +601,43 @@ fn ui_library_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
                 RichText::new("Get it from the Vosk releases").small(),
                 "https://github.com/alphacep/vosk-api/releases",
             );
+        }
+    }
+}
+
+fn ui_voxtral_model_hint(ui: &mut Ui, path: &Path) {
+    if is_voxtral_model(path) {
+        ui.label(RichText::new("✔ Model file found").small().weak());
+    } else if path.as_os_str().is_empty() {
+        ui.label(
+            RichText::new("Download it below or pick a .gguf file")
+                .small()
+                .weak(),
+        );
+    } else {
+        ui.label(
+            RichText::new("⚠ No .gguf file there")
+                .small()
+                .color(Color32::from_rgb(220, 160, 60)),
+        );
+    }
+}
+
+fn ui_engine_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
+    match status {
+        ProbeStatus::Checking => {
+            ui.label(RichText::new("Checking transcribe.cpp...").small().weak());
+        }
+        ProbeStatus::Ready(Ok(())) => {
+            ui.label(RichText::new("✔ transcribe.cpp found").small().weak());
+        }
+        ProbeStatus::Ready(Err(reason)) => {
+            ui.label(
+                RichText::new("⚠ transcribe.cpp not found")
+                    .small()
+                    .color(Color32::from_rgb(220, 160, 60)),
+            )
+            .on_hover_text(reason);
         }
     }
 }

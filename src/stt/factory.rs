@@ -6,6 +6,7 @@ use crate::stt::backend::SttBackend;
 use crate::settings::provider::ProviderType;
 use crate::stt::adapters::soniox::request::create_request;
 use crate::stt::adapters::vosk::VoskBackend;
+use crate::stt::adapters::voxtral::VoxtralBackend;
 
 pub async fn create_stt_backend(
     settings_provider: &SettingsProvider,
@@ -26,5 +27,8 @@ pub async fn create_stt_backend(
                 VoskBackend::new(vosk.model_path.to_owned(), library_path).await?,
             ))
         }
+        ProviderType::Voxtral => Ok(Box::new(
+            VoxtralBackend::new(&settings_provider.voxtral).await?,
+        )),
     }
 }

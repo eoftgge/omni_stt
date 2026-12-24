@@ -31,6 +31,10 @@ keyring = "4.2.0"
 libloading = "0.9.0"
 time = { version = "0.3.55", features = ["local-offset"] }
 display-info = "0.5.9"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+ring = "0.17.14"
+flate2 = "1.1.10"
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }

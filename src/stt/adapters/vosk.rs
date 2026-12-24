@@ -1,6 +1,5 @@
 pub mod ffi;
 pub mod model;
-pub mod probe;
 pub mod types;
 
 use crate::event::TranscriptData;
