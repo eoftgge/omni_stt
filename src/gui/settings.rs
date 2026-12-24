@@ -1,17 +1,17 @@
 pub(super) mod about;
+pub(super) mod advanced;
 pub(super) mod appearance;
-pub(super) mod audio;
-pub(super) mod general;
-pub(super) mod layout;
 pub(super) mod position;
-pub(super) mod provider;
+pub(super) mod sources;
+pub(super) mod speech;
+pub(super) mod widgets;
 
 use about::ui_section_about;
+use advanced::ui_section_advanced;
 use appearance::ui_section_appearance;
-use audio::ui_section_audio;
-use general::ui_section_general;
 use position::ui_section_position;
-use provider::{FilePicker, VoskScreen, VoxtralScreen, ui_section_provider};
+use sources::ui_section_sources;
+use speech::{FilePicker, VoskScreen, VoxtralScreen, ui_section_speech};
 
 use crate::audio::device::MappableAvailableDevices;
 use crate::gui::monitor::Monitor;
@@ -104,7 +104,7 @@ pub fn show_settings_window(
             ScrollArea::vertical()
                 .id_salt(tab.label())
                 .show(ui, |ui| match tab {
-                    Tab::Speech => ui_section_provider(
+                    Tab::Speech => ui_section_speech(
                         ui,
                         &mut settings.provider,
                         key_storage,
@@ -112,13 +112,15 @@ pub fn show_settings_window(
                         &mut screen.voxtral,
                         &mut screen.file_picker,
                     ),
-                    Tab::Sources => ui_section_audio(ui, &mut settings.audio, &mut screen.devices),
+                    Tab::Sources => {
+                        ui_section_sources(ui, &mut settings.audio, &mut screen.devices)
+                    }
                     Tab::Subtitles => {
                         ui_section_position(ui, &mut settings.ui, &mut screen.monitors);
                         ui_section_appearance(ui, &mut settings.ui);
                     }
                     Tab::App => {
-                        ui_section_general(ui, &mut settings.general, &mut settings.ui.max_blocks);
+                        ui_section_advanced(ui, &mut settings.general, &mut settings.ui.max_blocks);
                         ui_section_about(ui);
                     }
                 });

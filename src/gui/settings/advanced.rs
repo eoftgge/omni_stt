@@ -1,9 +1,9 @@
-use super::layout::{label, row, section, settings_grid};
+use super::widgets::{label, row, section, settings_grid};
 use crate::process::logger::LEVELS;
 use crate::settings::general::SettingsGeneral;
 use eframe::egui::{Checkbox, ComboBox, Slider, Ui};
 
-pub(super) fn ui_section_general(
+pub(super) fn ui_section_advanced(
     ui: &mut Ui,
     settings_general: &mut SettingsGeneral,
     max_blocks: &mut usize,

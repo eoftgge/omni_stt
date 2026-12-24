@@ -10,7 +10,7 @@ use crate::gui::monitor;
 use crate::gui::tray::TrayStatus;
 use crate::pipeline::Pipeline;
 use crate::settings::SettingsApp;
-use crate::settings::ui::SettingsUI;
+use crate::settings::subtitles::SettingsUI;
 use crate::stt::worker::backoff;
 use crate::subtitles::store::TranscriptionStore;
 use eframe::egui::{Context, Pos2, ViewportCommand, Visuals, WindowLevel};

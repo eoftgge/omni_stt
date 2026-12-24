@@ -1,4 +1,4 @@
-use super::layout::{row, section, settings_grid};
+use super::widgets::{row, section, settings_grid};
 use crate::TOOLTIP;
 use eframe::egui::{Hyperlink, RichText, Ui};
 

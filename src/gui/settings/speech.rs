@@ -1,4 +1,4 @@
-use super::layout::{label, row, section, settings_grid};
+use super::widgets::{label, row, section, settings_grid};
 use crate::gui::theme;
 use crate::settings::KeyStorage;
 use crate::settings::languages::LanguageHint;
@@ -87,7 +87,7 @@ impl FilePicker {
     }
 }
 
-pub(super) fn ui_section_provider(
+pub(super) fn ui_section_speech(
     ui: &mut Ui,
     settings_provider: &mut SettingsProvider,
     key_storage: &KeyStorage,

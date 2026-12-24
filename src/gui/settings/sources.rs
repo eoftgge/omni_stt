@@ -1,11 +1,11 @@
-use super::layout::{label, row, section, settings_grid};
+use super::widgets::{label, row, section, settings_grid};
 use crate::audio::device::{AudioSource, DeviceKind, MappableAvailableDevices, SettingDeviceId};
 use crate::audio::{CHUNK_PERIOD, apps};
 use crate::settings::audio::SettingsAudio;
 use eframe::egui;
 use eframe::egui::{Checkbox, Color32, RichText, Slider, Ui};
 
-pub(super) fn ui_section_audio(
+pub(super) fn ui_section_sources(
     ui: &mut Ui,
     settings_audio: &mut SettingsAudio,
     devices: &mut MappableAvailableDevices,

@@ -1,7 +1,7 @@
-use super::layout::{label, section, settings_grid};
+use super::widgets::{label, section, settings_grid};
 use crate::gui::monitor::Monitor;
 use crate::settings::anchor::Anchor;
-use crate::settings::ui::SettingsUI;
+use crate::settings::subtitles::SettingsUI;
 use eframe::egui::{self, Button, ComboBox, DragValue, Grid, Response, RichText, Ui, vec2};
 
 const SAME_AS_SETTINGS: &str = "Same as settings window";

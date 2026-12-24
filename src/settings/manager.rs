@@ -5,7 +5,7 @@ use crate::errors::OmniSttErrors;
 use crate::settings::SettingsApp;
 use crate::settings::general::SettingsGeneral;
 use crate::settings::secret::Secret;
-use crate::settings::{KeyStorage, keystore};
+use crate::settings::{KeyStorage, keychain};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -139,7 +139,7 @@ impl SettingsManager {
             settings.provider.soniox.context.clear();
         }
         let file_key = std::mem::take(&mut settings.provider.soniox.api_key);
-        let stored = keystore::load();
+        let stored = keychain::load();
         let key_storage = match &stored {
             Ok(_) => KeyStorage::Keyring,
             Err(e) => {
@@ -214,16 +214,16 @@ impl SettingsManager {
             KeyStorage::Keyring if !self.settings.provider.soniox.store_key_in_file => {
                 let key = &self.settings.provider.soniox.api_key;
                 if key.is_empty() {
-                    let _ = keystore::delete();
+                    let _ = keychain::delete();
                 } else {
-                    keystore::store(key)?;
+                    keychain::store(key)?;
                 }
                 to_write.provider.soniox.api_key = Default::default();
             }
             // Kept in the file by choice: don't leave a stale second copy
             // behind in the keychain.
             KeyStorage::Keyring => {
-                let _ = keystore::delete();
+                let _ = keychain::delete();
             }
             KeyStorage::PlainFile { .. } => {}
         }
