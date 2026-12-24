@@ -1,4 +1,4 @@
-use super::{VoskApi, candidates, lib_file_name};
+use super::{LIB_FILE_NAME, VoskApi, candidates};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -36,13 +36,13 @@ fn explicit_directory_gets_the_platform_file_name() {
 
     assert_eq!(
         candidates(Some(&dir)).first(),
-        Some(&dir.join(lib_file_name()))
+        Some(&dir.join(LIB_FILE_NAME))
     );
 }
 
 #[test]
 fn bare_name_is_always_the_last_resort() {
-    let bare = PathBuf::from(lib_file_name());
+    let bare = PathBuf::from(LIB_FILE_NAME);
 
     assert_eq!(candidates(None).last(), Some(&bare));
     assert_eq!(

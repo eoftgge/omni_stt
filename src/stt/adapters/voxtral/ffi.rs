@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::stt::adapters::library::open;
 use libloading::{Library, Symbol};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
@@ -205,35 +206,16 @@ unsafe extern "C" fn forward_log(level: c_int, message: *const c_char, _: *mut c
     }
 }
 
-/// The engine is several libraries in one folder. By default Windows looks for
-/// the others next to our executable, not next to the one being loaded.
-#[cfg(target_os = "windows")]
-fn open(path: &Path) -> Result<Library, libloading::Error> {
-    use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WindowsLibrary};
-
-    if !path.is_absolute() {
-        return unsafe { Library::new(path) };
-    }
-    unsafe { WindowsLibrary::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
-        .map(Library::from)
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open(path: &Path) -> Result<Library, libloading::Error> {
-    unsafe { Library::new(path) }
-}
-
-pub(super) fn lib_file_name() -> &'static str {
-    #[cfg(target_os = "windows")]
-    return "transcribe.dll";
-    #[cfg(target_os = "macos")]
-    return "libtranscribe.dylib";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    return "libtranscribe.so";
-}
+pub const LIB_FILE_NAME: &str = if cfg!(target_os = "windows") {
+    "transcribe.dll"
+} else if cfg!(target_os = "macos") {
+    "libtranscribe.dylib"
+} else {
+    "libtranscribe.so"
+};
 
 fn candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let name = lib_file_name();
+    let name = LIB_FILE_NAME;
     let mut out = Vec::new();
 
     if let Some(path) = explicit {

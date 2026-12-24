@@ -89,22 +89,21 @@ graphics most likely cannot keep up.
 
 ### Setting up Vosk
 
-Two downloads. Settings tells you whether it found each of them.
+Pick **Vosk** in *Settings → Speech*, choose a language and a size, and press
+**Download**. It fetches the model and the engine library, checks both and fills
+in the paths. They go to the `models` folder next to the config unless you
+choose another one. Models downloaded before are switched to at once.
 
-1. **The engine library.** Take the build for your platform from the
-   [Vosk releases](https://github.com/alphacep/vosk-api/releases) and unpack it.
-   Put `libvosk` next to the Omni-STT executable, or point at it in
-   *Settings → Speech Engine → Library*. On Windows keep the `libgcc`,
-   `libstdc++` and `libwinpthread` DLLs from the same archive beside it
-   `libvosk.dll` will not load without them.
+The small models are around 50 MB, load in a second and make more mistakes. The
+large ones are mostly one to two gigabytes to download and take more memory: the
+Russian one needs about 3 GB.
 
-2. **A language model.** Pick one from the
-   [model list](https://alphacephei.com/vosk/models) and unpack it. Point at the
-   unpacked folder - the one containing `am/` and `conf/` - in
-   *Settings → Speech Engine → Model*.
-
-Models run from about 50 MB to well over a gigabyte. The small ones load in
-seconds and are usually enough for live subtitles.
+To do it by hand, take `libvosk` for your platform from the
+[Vosk releases](https://github.com/alphacep/vosk-api/releases) and any model
+from the [model list](https://alphacephei.com/vosk/models), unpack them and
+point *Library* and *Model* at them. On Windows keep the `libgcc`, `libstdc++`
+and `libwinpthread` DLLs from the archive beside `libvosk.dll`: it will not load
+without them.
 
 ### Setting up Voxtral
 

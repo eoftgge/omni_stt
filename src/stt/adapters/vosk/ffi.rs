@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::stt::adapters::library::open;
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int};
 use std::path::{Path, PathBuf};
@@ -46,7 +47,7 @@ impl VoskApi {
         let mut failures = Vec::with_capacity(candidates.len());
 
         for path in candidates {
-            match unsafe { Library::new(path) } {
+            match open(path) {
                 Ok(lib) => {
                     let api = unsafe { Self::from_library(lib) }?;
                     unsafe { (api.set_log_level)(-1) };
@@ -83,17 +84,16 @@ impl VoskApi {
     }
 }
 
-fn lib_file_name() -> &'static str {
-    #[cfg(target_os = "windows")]
-    return "libvosk.dll";
-    #[cfg(target_os = "macos")]
-    return "libvosk.dylib";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    return "libvosk.so";
-}
+pub const LIB_FILE_NAME: &str = if cfg!(target_os = "windows") {
+    "libvosk.dll"
+} else if cfg!(target_os = "macos") {
+    "libvosk.dylib"
+} else {
+    "libvosk.so"
+};
 
 fn candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let name = lib_file_name();
+    let name = LIB_FILE_NAME;
     let mut out = Vec::new();
 
     if let Some(path) = explicit {

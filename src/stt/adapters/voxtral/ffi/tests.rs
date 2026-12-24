@@ -1,4 +1,4 @@
-use super::{EngineApi, candidates, check_layout, lib_file_name};
+use super::{EngineApi, LIB_FILE_NAME, candidates, check_layout};
 use std::ffi::c_int;
 use std::path::PathBuf;
 
@@ -24,7 +24,7 @@ fn explicit_directory_gets_the_platform_file_name() {
 
     assert_eq!(
         candidates(Some(&dir)).first(),
-        Some(&dir.join(lib_file_name()))
+        Some(&dir.join(LIB_FILE_NAME))
     );
 }
 

@@ -39,6 +39,8 @@ pub struct SonioxSettings {
 pub struct VoskSettings {
     pub(crate) model_path: PathBuf,
     pub(crate) library_path: PathBuf,
+    /// As in `VoxtralSettings`.
+    pub(crate) download_dir: PathBuf,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
