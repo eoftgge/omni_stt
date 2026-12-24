@@ -26,3 +26,13 @@ fn an_application_is_known_without_its_extension() {
     assert_eq!(apps::title("Игра"), "Игра");
     assert_eq!(apps::title(".ex"), ".ex");
 }
+
+#[test]
+fn the_default_device_is_stored_by_that_word() {
+    let source = AudioSource::default_of(DeviceKind::Input);
+    let saved = "kind = \"input\"\nid = \"default\"\n";
+
+    assert_eq!(toml::to_string(&source).unwrap(), saved);
+    assert!(toml::from_str::<AudioSource>(saved).unwrap() == source);
+    assert!(source.is_native());
+}

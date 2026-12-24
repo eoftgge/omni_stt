@@ -14,7 +14,7 @@ speakers, and for anyone who would rather read than listen.
    and run it. There is no installer.
 2. In **Speech**, pick an engine (see below).
 3. In **Sources**, tick what to listen to: single applications, speakers or a
-   microphone. With nothing ticked it listens to your speakers.
+   microphone. If you touch nothing, it listens to everything your computer plays.
 4. Press **Save & Start**. To change something or quit, use the tray icon.
 
 Some antivirus programs complain, because a see-through window on top of

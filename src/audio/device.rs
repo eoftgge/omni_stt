@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::str::FromStr;
 
 const APP_PREFIX: &str = "app:";
+const DEFAULT_ID: &str = "default";
 
 /// One entry of the user's selection, as it is stored in `omni.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -18,6 +19,18 @@ pub struct AudioSource {
 }
 
 impl AudioSource {
+    /// Whatever device of this kind the system is set to use.
+    pub fn default_of(kind: DeviceKind) -> Self {
+        Self {
+            kind,
+            id: SettingDeviceId::Default,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.id == SettingDeviceId::Default
+    }
+
     pub fn application(name: &str) -> Self {
         Self {
             kind: DeviceKind::Application,
@@ -28,7 +41,7 @@ impl AudioSource {
     /// False for a source saved on another system; see [`SettingDeviceId`].
     pub fn is_native(&self) -> bool {
         match self.id {
-            SettingDeviceId::Native(_) => true,
+            SettingDeviceId::Native(_) | SettingDeviceId::Default => true,
             SettingDeviceId::App(_) => apps::is_supported(),
             SettingDeviceId::Foreign(_) => false,
         }
@@ -83,6 +96,9 @@ pub struct AvailableDevice {
     name: String,
     id: SettingDeviceId,
     kind: DeviceKind,
+    /// The side it is opened from. Differs from `kind` only on Linux, where
+    /// the system audio is an input.
+    side: DeviceKind,
 }
 
 /// A device id as `omni.toml` stores it.
@@ -95,6 +111,8 @@ pub struct AvailableDevice {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SettingDeviceId {
     Native(DeviceId),
+    /// Stored as `default`.
+    Default,
     /// The executable of an application, stored as `app:Discord.exe`.
     App(String),
     Foreign(String),
@@ -109,6 +127,7 @@ impl AvailableDevice {
             id: SettingDeviceId::Native(id),
             name: desc.name().into(),
             kind,
+            side: kind,
         })
     }
 
@@ -119,6 +138,17 @@ impl AvailableDevice {
             id: SettingDeviceId::App(name.to_owned()),
             name: apps::title(name).to_owned(),
             kind: DeviceKind::Application,
+            side: DeviceKind::Application,
+        }
+    }
+
+    /// The same device, but found by being the default one, now and whenever
+    /// it has to be opened again.
+    fn into_default_of(self, kind: DeviceKind) -> Self {
+        Self {
+            id: SettingDeviceId::Default,
+            kind,
+            ..self
         }
     }
 
@@ -148,7 +178,7 @@ impl AvailableDevice {
                 });
             }
         };
-        let supported = match self.kind {
+        let supported = match self.side {
             DeviceKind::Input => device.default_input_config()?,
             _ => device.default_output_config()?,
         };
@@ -216,6 +246,9 @@ impl MappableAvailableDevices {
         if let SettingDeviceId::App(name) = id {
             return apps::is_supported().then(|| AvailableDevice::application(name));
         }
+        if *id == SettingDeviceId::Default {
+            return self.default_device(kind);
+        }
         self.devices
             .iter()
             .find(|d| d.kind() == kind && d.id() == id)
@@ -234,7 +267,10 @@ impl MappableAvailableDevices {
     /// the other sources down with it.
     pub fn resolve(&self, sources: &[AudioSource]) -> Vec<AvailableDevice> {
         if !sources.iter().any(AudioSource::is_native) {
-            return self.default_source().into_iter().collect();
+            return self
+                .default_device(DeviceKind::Output)
+                .into_iter()
+                .collect();
         }
 
         sources
@@ -250,7 +286,15 @@ impl MappableAvailableDevices {
             .collect()
     }
 
-    fn default_source(&self) -> Option<AvailableDevice> {
+    fn default_device(&self, kind: DeviceKind) -> Option<AvailableDevice> {
+        let device = match kind {
+            DeviceKind::Output => self.default_system_audio(),
+            _ => AvailableDevice::from_host(&self.host, kind),
+        };
+        device.map(|device| device.into_default_of(kind))
+    }
+
+    fn default_system_audio(&self) -> Option<AvailableDevice> {
         // On Windows (WASAPI) an output device can be opened directly as a
         // loopback input stream. On Linux (ALSA), `build_input_stream` fails on
         // output devices, so prefer a PulseAudio/PipeWire monitor source if
@@ -298,7 +342,7 @@ impl SettingDeviceId {
     pub fn inner(&self) -> Option<&DeviceId> {
         match self {
             Self::Native(id) => Some(id),
-            Self::App(_) | Self::Foreign(_) => None,
+            Self::Default | Self::App(_) | Self::Foreign(_) => None,
         }
     }
 }
@@ -310,6 +354,7 @@ impl serde::Serialize for SettingDeviceId {
     {
         match self {
             Self::Native(id) => id.to_string().serialize(serializer),
+            Self::Default => DEFAULT_ID.serialize(serializer),
             Self::App(name) => format!("{APP_PREFIX}{name}").serialize(serializer),
             Self::Foreign(text) => text.serialize(serializer),
         }
@@ -324,6 +369,9 @@ impl<'de> serde::Deserialize<'de> for SettingDeviceId {
         // Never an error: one id from another system used to reset the whole
         // config to defaults, API key included.
         let text = String::deserialize(deserializer)?;
+        if text == DEFAULT_ID {
+            return Ok(Self::Default);
+        }
         if let Some(name) = text.strip_prefix(APP_PREFIX) {
             return Ok(Self::App(name.to_owned()));
         }

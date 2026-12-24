@@ -16,32 +16,30 @@ pub(super) fn ui_section_audio(
                 label(ui, "Sources:");
             });
             ui.vertical(|ui| {
-                let sources = &mut settings_audio.sources;
-                // First: a computer can have a dozen devices, and below them
+                ui_group(ui, "System default");
+                for kind in DeviceKind::DEVICES {
+                    ui_source(
+                        ui,
+                        settings_audio,
+                        AudioSource::default_of(kind),
+                        kind.label(),
+                    )
+                    .on_hover_text("Follows the device chosen in the system settings");
+                }
+                // Before the devices: a computer can have a dozen devices, and below them
                 // nobody would find it.
                 if apps::is_supported() {
-                    ui_apps(ui, sources, devices);
+                    ui_apps(ui, settings_audio, devices);
                 }
                 for kind in DeviceKind::DEVICES {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(kind.label()).small().weak());
-
+                    ui_group(ui, kind.label());
                     for device in devices.iter(kind) {
                         let source = AudioSource {
                             kind,
                             id: device.id().clone(),
                         };
-                        ui_source(ui, sources, source, device.name());
+                        ui_source(ui, settings_audio, source, device.name());
                     }
-                }
-
-                if !settings_audio.sources.iter().any(AudioSource::is_native) {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Nothing ticked — system audio will be used")
-                            .small()
-                            .weak(),
-                    );
                 }
 
                 if ui.button("Rescan").clicked() {
@@ -76,35 +74,31 @@ pub(super) fn ui_section_audio(
     });
 }
 
+fn ui_group(ui: &mut Ui, name: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(name).small().weak());
+}
+
 fn ui_source(
     ui: &mut Ui,
-    sources: &mut Vec<AudioSource>,
+    settings: &mut SettingsAudio,
     source: AudioSource,
     name: &str,
 ) -> egui::Response {
-    let mut checked = sources.contains(&source);
+    let mut checked = settings.is_ticked(&source);
     let response = ui.add(Checkbox::new(&mut checked, name));
     if response.changed() {
-        if checked {
-            sources.push(source);
-        } else {
-            sources.retain(|saved| saved != &source);
-        }
+        settings.toggle(source);
     }
     response
 }
 
-fn ui_apps(ui: &mut Ui, sources: &mut Vec<AudioSource>, devices: &mut MappableAvailableDevices) {
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(DeviceKind::Application.label())
-            .small()
-            .weak(),
-    );
+fn ui_apps(ui: &mut Ui, settings: &mut SettingsAudio, devices: &mut MappableAvailableDevices) {
+    ui_group(ui, DeviceKind::Application.label());
 
     // The ones ticked before may not be running now.
     let mut names = devices.apps().to_vec();
-    for source in sources.iter() {
+    for source in &settings.sources {
         if let SettingDeviceId::App(name) = &source.id
             && !names.contains(name)
         {
@@ -121,14 +115,19 @@ fn ui_apps(ui: &mut Ui, sources: &mut Vec<AudioSource>, devices: &mut MappableAv
     for name in &names {
         ui_source(
             ui,
-            sources,
+            settings,
             AudioSource::application(name),
             apps::title(name),
         )
         .on_hover_text("Only this application. If it is closed, waits for it to start.");
     }
 
-    let is_ticked = |kind| sources.iter().any(|s| s.kind == kind && s.is_native());
+    let is_ticked = |kind| {
+        settings
+            .sources
+            .iter()
+            .any(|s| s.kind == kind && s.is_native())
+    };
     if is_ticked(DeviceKind::Application) && is_ticked(DeviceKind::Output) {
         ui.add(
             egui::Label::new(
