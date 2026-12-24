@@ -30,6 +30,38 @@ enum Command {
     Finish,
 }
 
+/// One model at a time: two of them may not fit into the video memory.
+static LOADING: Mutex<()> = Mutex::new(());
+
+pub(super) const CANCELLED: &str = "Loading was cancelled";
+
+/// The engine cannot be interrupted while it reads the model file, so a
+/// cancelled load goes on in the background. The next one waits for it here,
+/// and what nobody needs any more is freed before that one begins.
+fn load_exclusively<T>(
+    cancelled: &AtomicBool,
+    load: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(CANCELLED.to_owned());
+    }
+    let loaded = load()?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(CANCELLED.to_owned());
+    }
+    Ok(loaded)
+}
+
+/// Tells the loading thread that the future waiting for it is gone.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 type Events = Sender<Result<PipelineEvent, PipelineError>>;
 
 /// Puts a space between streams: each one starts as if nothing had been said
@@ -132,10 +164,15 @@ pub struct VoxtralBackend {
 impl VoxtralBackend {
     pub async fn new(settings: &VoxtralSettings) -> Result<Self, PipelineError> {
         let settings = settings.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _cancel = CancelOnDrop(Arc::clone(&cancelled));
         let engine = tokio::task::spawn_blocking(move || {
-            let library = &settings.library_path;
-            let api = EngineApi::load((!library.as_os_str().is_empty()).then_some(library))?;
-            Engine::load(api, &settings.model_path, settings.delay.tokens())
+            load_exclusively(&cancelled, || {
+                let library = &settings.library_path;
+                let api = EngineApi::load((!library.as_os_str().is_empty()).then_some(library))?;
+                let delay = settings.delay.tokens();
+                Engine::load(api, &settings.model_path, delay, &cancelled)
+            })
         })
         .await
         .map_err(|_| PipelineError::FatalAPIError("Voxtral load task panicked".into()))?

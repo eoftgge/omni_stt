@@ -211,3 +211,48 @@ async fn session_queue_is_busy(session: &mut Box<dyn SttSession>, said: &mut Str
         Err(_) => false,
     }
 }
+
+#[test]
+fn a_load_waits_for_the_cancelled_one_and_its_memory() {
+    struct Loaded(Arc<AtomicBool>);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let freed = Arc::new(AtomicBool::new(false));
+    let first_freed = Arc::clone(&freed);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let first_cancelled = Arc::clone(&cancelled);
+    let (started, has_started) = std::sync::mpsc::channel();
+    let first = std::thread::spawn(move || {
+        load_exclusively(&first_cancelled, || {
+            started.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(Loaded(first_freed))
+        })
+        .is_err()
+    });
+    has_started.recv().unwrap();
+    drop(CancelOnDrop(cancelled));
+
+    let freed_before =
+        load_exclusively(
+            &AtomicBool::new(false),
+            || Ok(freed.load(Ordering::Relaxed)),
+        );
+
+    assert_eq!(freed_before, Ok(true));
+    assert!(first.join().unwrap());
+}
+
+#[test]
+fn a_load_cancelled_while_waiting_never_begins() {
+    let result = load_exclusively(&AtomicBool::new(true), || -> Result<(), String> {
+        panic!("nobody needs it")
+    });
+
+    assert_eq!(result, Err(CANCELLED.to_owned()));
+}

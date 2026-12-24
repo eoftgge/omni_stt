@@ -1,12 +1,14 @@
 #[cfg(test)]
 mod tests;
 
+use super::CANCELLED;
 use super::ffi::{EngineApi, EngineModel, EngineSession, StreamParams, StreamText, borrowed};
 use super::ffi::{Ext, VoxtralStreamExt};
 use std::ffi::{CString, c_int};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MODEL_ARCH: &str = "voxtral_realtime";
 const SAMPLE_RATE: usize = 16_000;
@@ -58,7 +60,12 @@ pub struct Engine {
 unsafe impl Send for Engine {}
 
 impl Engine {
-    pub fn load(api: &'static EngineApi, path: &Path, delay_tokens: i32) -> Result<Self, String> {
+    pub fn load(
+        api: &'static EngineApi,
+        path: &Path,
+        delay_tokens: i32,
+        cancelled: &AtomicBool,
+    ) -> Result<Self, String> {
         let c_path = path
             .to_str()
             .and_then(|path| CString::new(path).ok())
@@ -102,12 +109,15 @@ impl Engine {
             pcm: Vec::new(),
             model,
         };
-        engine.warm_up()?;
+        engine.warm_up(cancelled)?;
         Ok(engine)
     }
 
-    fn warm_up(&mut self) -> Result<(), String> {
+    fn warm_up(&mut self, cancelled: &AtomicBool) -> Result<(), String> {
         for chunk in vec![0; WARM_UP_SAMPLES].chunks(crate::audio::CHUNK_SAMPLES) {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(CANCELLED.to_owned());
+            }
             self.accept(chunk)?;
         }
         self.settle().map(|_| ())
