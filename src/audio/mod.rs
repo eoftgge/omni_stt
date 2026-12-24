@@ -1,5 +1,7 @@
+pub mod apps;
 pub mod captures;
 pub mod device;
+pub mod feeder;
 pub mod mixer;
 pub mod resample;
 pub mod utils;
@@ -7,11 +9,12 @@ pub mod utils;
 use crate::errors::OmniSttErrors;
 use crate::event::PipelineEvent;
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{Device, Error, ErrorKind, Stream, StreamConfig};
-use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::mpsc::{Receiver, Sender};
+use cpal::{Error, ErrorKind, Stream, StreamConfig};
+use tokio::sync::mpsc::Sender;
 
-use crate::audio::resample::AudioConverter;
+use crate::audio::apps::AppCapture;
+use crate::audio::device::{AvailableDevice, Origin};
+use crate::audio::feeder::Feeder;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -40,74 +43,42 @@ pub const FULL_SCALE_PEAK: f32 = 0.9;
 
 pub type AudioSample = Vec<i16>;
 
-pub struct AudioSession {
-    stream: Stream,
+/// A running capture. Dropping it stops it.
+pub enum AudioSession {
+    Device(Stream),
+    App(AppCapture),
 }
 
 impl AudioSession {
-    pub fn new(stream: Stream) -> Self {
-        Self { stream }
-    }
-
     pub fn open(
-        device: Device,
+        device: AvailableDevice,
         config: StreamConfig,
-        mut converter: AudioConverter,
-        tx_audio: Sender<AudioSample>,
-        mut rx_recycle: Receiver<AudioSample>,
+        mut feeder: Feeder,
         tx_event: Sender<PipelineEvent>,
         lost: Arc<AtomicBool>,
     ) -> Result<Self, OmniSttErrors> {
-        let block_len = converter.max_block_len();
-        let mut accumulator = Vec::with_capacity(CHUNK_CAPACITY);
-        // A chunk the channel refused, kept for reuse: freeing it here would
-        // cost the audio thread as much as allocating.
-        let mut spare: Option<AudioSample> = None;
-
+        let device = match device.into_inner() {
+            Origin::Device(device) => device,
+            // Never lost: it waits for the application by itself.
+            Origin::App(name) => return Ok(Self::App(AppCapture::open(name, feeder, tx_event))),
+        };
         let stream = device.build_input_stream(
             config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                // Fed in bounded blocks, so neither the converter's scratch
-                // buffer nor the accumulator outgrows what was allocated up
-                // front, however much the backend hands over at once.
-                for block in data.chunks(block_len) {
-                    converter.push(block, &mut accumulator);
-                    if accumulator.len() < CHUNK_SAMPLES {
-                        continue;
-                    }
-
-                    // A dry pool means all POOL_BUFFERS are waiting downstream:
-                    // the mixer has not drained for over a second, and its own
-                    // MAX_PENDING cap would drop this audio anyway.
-                    let Some(mut next) = spare.take().or_else(|| rx_recycle.try_recv().ok()) else {
-                        accumulator.clear();
-                        continue;
-                    };
-                    next.clear();
-                    std::mem::swap(&mut accumulator, &mut next);
-
-                    match tx_audio.try_send(next) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(chunk)) => {
-                            tracing::debug!("Audio buffer is full");
-                            spare = Some(chunk);
-                        }
-                        Err(TrySendError::Closed(chunk)) => {
-                            tracing::debug!("Capture channel closed");
-                            spare = Some(chunk);
-                        }
-                    }
-                }
-            },
+            move |data: &[f32], _: &cpal::InputCallbackInfo| feeder.feed(data),
             audio_error_callback(tx_event, lost),
             None,
         )?;
-
-        Ok(Self::new(stream))
+        Ok(Self::Device(stream))
     }
 
     pub fn play(&self) -> Result<(), Error> {
-        self.stream.play()
+        match self {
+            Self::Device(stream) => stream.play(),
+            Self::App(capture) => {
+                capture.play();
+                Ok(())
+            }
+        }
     }
 }
 

@@ -13,8 +13,8 @@ speakers, and for anyone who would rather read than listen.
 1. Download a build from [Releases](https://github.com/eoftgge/omni_stt/releases)
    and run it. There is no installer.
 2. In **Speech**, pick an engine (see below).
-3. In **Sources**, tick what to listen to. With nothing ticked it listens to your
-   speakers.
+3. In **Sources**, tick what to listen to: single applications, speakers or a
+   microphone. With nothing ticked it listens to your speakers.
 4. Press **Save & Start**. To change something or quit, use the tray icon.
 
 Some antivirus programs complain, because a see-through window on top of
@@ -57,11 +57,11 @@ library archive together, it will not load without its neighbours.
 
 ## Tips
 
-- **Calls:** tick both your speakers and your microphone to get both sides. Wear
-  headphones, or the microphone will hear the others too and you will see
-  everything twice.
-- **Games and music:** send the voices through a virtual cable such as VB-Cable and
-  tick only that. Without background noise, recognition is much better.
+- **Games and music in the background:** on Windows, tick just the application you
+  want, such as Discord. Nothing else gets into the subtitles. It does not have to
+  be running yet. This needs Windows 11 or a recent Windows 10.
+- **Calls:** tick your microphone as well to get both sides. Wear headphones, or the
+  microphone will hear the others too and you will see everything twice.
 - **Transcripts:** turn on **App → Save transcripts** to keep everything as text, one
   file a day in the `transcripts` folder.
 - **Linux:** to capture system audio, pick the monitor source listed under

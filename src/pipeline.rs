@@ -1,6 +1,7 @@
 use crate::audio;
 use crate::audio::captures::{Captures, Devices};
 use crate::audio::device::{AudioSource, AvailableDevice, MappableAvailableDevices};
+use crate::audio::feeder::Feeder;
 use crate::audio::mixer::{AudioMixer, MixerInput};
 use crate::audio::resample::AudioConverter;
 use crate::audio::{AudioSample, AudioSession};
@@ -203,7 +204,7 @@ impl SystemDevices {
         let (tx_capture, rx_capture) = channel::<AudioSample>(POOL_CAPACITY);
         let (tx_recycle, rx_recycle) = channel::<AudioSample>(POOL_CAPACITY);
 
-        // The audio thread never allocates (see `AudioSession::open`), so
+        // The audio thread never allocates (see `Feeder`), so
         // every buffer it will fill has to exist before the stream starts.
         for _ in 0..audio::POOL_BUFFERS {
             let _ = tx_recycle.try_send(Vec::with_capacity(audio::CHUNK_CAPACITY));
@@ -211,11 +212,9 @@ impl SystemDevices {
 
         let lost = Arc::new(AtomicBool::new(false));
         let session = AudioSession::open(
-            device.into_inner(),
+            device,
             config,
-            converter,
-            tx_capture,
-            rx_recycle,
+            Feeder::new(converter, tx_capture, rx_recycle),
             self.tx_event.clone(),
             Arc::clone(&lost),
         )?;
@@ -234,7 +233,6 @@ impl Devices for SystemDevices {
     fn open(&self, source: &AudioSource) -> Result<(AudioSession, MixerInput), OmniSttErrors> {
         let device = MappableAvailableDevices::from_default_host()
             .get(source.kind, &source.id)
-            .cloned()
             .ok_or(OmniSttErrors::NotFoundAudioDevice)?;
         let (session, input) = self.capture(device)?;
         session.play()?;

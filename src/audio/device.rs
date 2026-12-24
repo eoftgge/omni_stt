@@ -1,11 +1,14 @@
 #[cfg(test)]
 mod tests;
 
+use crate::audio::apps;
 use crate::errors::OmniSttErrors;
 use cpal::traits::{DeviceTrait, HostTrait};
-use cpal::{Device, DeviceId, StreamConfig};
+use cpal::{BufferSize, Device, DeviceId, StreamConfig};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::str::FromStr;
+
+const APP_PREFIX: &str = "app:";
 
 /// One entry of the user's selection, as it is stored in `omni.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -15,15 +18,26 @@ pub struct AudioSource {
 }
 
 impl AudioSource {
+    pub fn application(name: &str) -> Self {
+        Self {
+            kind: DeviceKind::Application,
+            id: SettingDeviceId::App(name.to_owned()),
+        }
+    }
+
     /// False for a source saved on another system; see [`SettingDeviceId`].
     pub fn is_native(&self) -> bool {
-        matches!(self.id, SettingDeviceId::Native(_))
+        match self.id {
+            SettingDeviceId::Native(_) => true,
+            SettingDeviceId::App(_) => apps::is_supported(),
+            SettingDeviceId::Foreign(_) => false,
+        }
     }
 }
 
 /// Which side of a device the audio is taken from.
 ///
-/// Both are opened with `build_input_stream` — an output device is captured
+/// The first two are opened with `build_input_stream` — an output device is captured
 /// through a loopback, an input device is an ordinary microphone. The kind
 /// decides only two things: which config the device is asked for, and which
 /// of the host's two lists it came from.
@@ -33,24 +47,39 @@ pub enum DeviceKind {
     #[default]
     Output,
     Input,
+    /// One application, whatever device it plays through. See `apps`.
+    Application,
 }
 
 impl DeviceKind {
-    pub const ALL: [Self; 2] = [Self::Output, Self::Input];
+    pub const DEVICES: [Self; 2] = [Self::Output, Self::Input];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Output => "System audio",
             Self::Input => "Microphone",
+            Self::Application => "Applications",
         }
     }
 }
 
-pub struct MappableAvailableDevices(cpal::Host, Vec<AvailableDevice>);
+pub struct MappableAvailableDevices {
+    host: cpal::Host,
+    devices: Vec<AvailableDevice>,
+    /// Listed when first asked for: only the settings window needs it.
+    apps: Option<Vec<String>>,
+}
+
+/// Where the sound comes from.
+#[derive(Clone)]
+pub enum Origin {
+    Device(Device),
+    App(String),
+}
 
 #[derive(Clone)]
 pub struct AvailableDevice {
-    inner: Device,
+    inner: Origin,
     name: String,
     id: SettingDeviceId,
     kind: DeviceKind,
@@ -66,6 +95,8 @@ pub struct AvailableDevice {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SettingDeviceId {
     Native(DeviceId),
+    /// The executable of an application, stored as `app:Discord.exe`.
+    App(String),
     Foreign(String),
 }
 
@@ -74,17 +105,28 @@ impl AvailableDevice {
         let id = device.id().ok()?;
         let desc = device.description().ok()?;
         Some(Self {
-            inner: device,
+            inner: Origin::Device(device),
             id: SettingDeviceId::Native(id),
             name: desc.name().into(),
             kind,
         })
     }
 
+    /// Running or not: the capture waits for it.
+    fn application(name: &str) -> Self {
+        Self {
+            inner: Origin::App(name.to_owned()),
+            id: SettingDeviceId::App(name.to_owned()),
+            name: apps::title(name).to_owned(),
+            kind: DeviceKind::Application,
+        }
+    }
+
     pub fn from_host(host: &cpal::Host, kind: DeviceKind) -> Option<Self> {
         let device = match kind {
             DeviceKind::Output => host.default_output_device()?,
             DeviceKind::Input => host.default_input_device()?,
+            DeviceKind::Application => return None,
         };
         Self::new(device, kind)
     }
@@ -96,9 +138,19 @@ impl AvailableDevice {
     /// to choose. This is the only place in the pipeline where the difference
     /// exists; everything downstream sees one `StreamConfig`.
     pub fn stream_config(&self) -> Result<StreamConfig, OmniSttErrors> {
+        let device = match &self.inner {
+            Origin::Device(device) => device,
+            Origin::App(_) => {
+                return Ok(StreamConfig {
+                    channels: apps::CHANNELS,
+                    sample_rate: apps::SAMPLE_RATE,
+                    buffer_size: BufferSize::Default,
+                });
+            }
+        };
         let supported = match self.kind {
-            DeviceKind::Output => self.inner.default_output_config()?,
-            DeviceKind::Input => self.inner.default_input_config()?,
+            DeviceKind::Input => device.default_input_config()?,
+            _ => device.default_output_config()?,
         };
         Ok(supported.config())
     }
@@ -111,7 +163,7 @@ impl AvailableDevice {
         }
     }
 
-    pub fn into_inner(self) -> Device {
+    pub fn into_inner(self) -> Origin {
         self.inner
     }
 
@@ -131,11 +183,21 @@ impl AvailableDevice {
 impl MappableAvailableDevices {
     pub fn from_host(host: cpal::Host) -> Self {
         let devices = Self::enumerate(&host);
-        Self(host, devices)
+        Self {
+            host,
+            devices,
+            apps: None,
+        }
     }
 
     pub fn refresh(&mut self) {
-        self.1 = Self::enumerate(&self.0);
+        self.devices = Self::enumerate(&self.host);
+        self.apps = None;
+    }
+
+    /// Applications to offer, by the names of their executables.
+    pub fn apps(&mut self) -> &[String] {
+        self.apps.get_or_insert_with(apps::playing)
     }
 
     pub fn from_default_host() -> Self {
@@ -150,8 +212,14 @@ impl MappableAvailableDevices {
     /// both — with the same `DeviceId`, because the id belongs to the device
     /// and not to a direction. Matching on the id alone would silently return
     /// whichever side happened to be enumerated first.
-    pub fn get(&self, kind: DeviceKind, id: &SettingDeviceId) -> Option<&AvailableDevice> {
-        self.1.iter().find(|d| d.kind() == kind && d.id() == id)
+    pub fn get(&self, kind: DeviceKind, id: &SettingDeviceId) -> Option<AvailableDevice> {
+        if let SettingDeviceId::App(name) = id {
+            return apps::is_supported().then(|| AvailableDevice::application(name));
+        }
+        self.devices
+            .iter()
+            .find(|d| d.kind() == kind && d.id() == id)
+            .cloned()
     }
 
     /// Turns the saved selection into devices to open.
@@ -173,7 +241,7 @@ impl MappableAvailableDevices {
             .iter()
             .filter(|source| source.is_native())
             .filter_map(|source| {
-                let found = self.get(source.kind, &source.id).cloned();
+                let found = self.get(source.kind, &source.id);
                 if found.is_none() {
                     tracing::warn!("A saved {:?} source is gone, skipping it", source.kind);
                 }
@@ -192,16 +260,16 @@ impl MappableAvailableDevices {
             self.iter(DeviceKind::Input)
                 .find(|d| d.name().to_ascii_lowercase().contains("monitor"))
                 .cloned()
-                .or_else(|| AvailableDevice::from_host(&self.0, DeviceKind::Input))
+                .or_else(|| AvailableDevice::from_host(&self.host, DeviceKind::Input))
         }
         #[cfg(not(target_os = "linux"))]
         {
-            AvailableDevice::from_host(&self.0, DeviceKind::Output)
+            AvailableDevice::from_host(&self.host, DeviceKind::Output)
         }
     }
 
     pub fn iter(&self, kind: DeviceKind) -> impl Iterator<Item = &AvailableDevice> {
-        self.1.iter().filter(move |d| d.kind() == kind)
+        self.devices.iter().filter(move |d| d.kind() == kind)
     }
 
     fn enumerate(host: &cpal::Host) -> Vec<AvailableDevice> {
@@ -226,11 +294,11 @@ impl SettingDeviceId {
         Self::Native(id)
     }
 
-    /// `None` for an id from another system.
+    /// `None` for anything but a device of this system.
     pub fn inner(&self) -> Option<&DeviceId> {
         match self {
             Self::Native(id) => Some(id),
-            Self::Foreign(_) => None,
+            Self::App(_) | Self::Foreign(_) => None,
         }
     }
 }
@@ -242,6 +310,7 @@ impl serde::Serialize for SettingDeviceId {
     {
         match self {
             Self::Native(id) => id.to_string().serialize(serializer),
+            Self::App(name) => format!("{APP_PREFIX}{name}").serialize(serializer),
             Self::Foreign(text) => text.serialize(serializer),
         }
     }
@@ -255,6 +324,9 @@ impl<'de> serde::Deserialize<'de> for SettingDeviceId {
         // Never an error: one id from another system used to reset the whole
         // config to defaults, API key included.
         let text = String::deserialize(deserializer)?;
+        if let Some(name) = text.strip_prefix(APP_PREFIX) {
+            return Ok(Self::App(name.to_owned()));
+        }
         Ok(match DeviceId::from_str(&text) {
             Ok(id) => Self::Native(id),
             Err(e) => {
