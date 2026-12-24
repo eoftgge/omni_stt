@@ -1,4 +1,3 @@
-use super::ffi::VoskApi;
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
@@ -7,18 +6,26 @@ pub enum ProbeStatus<'a> {
     Ready(&'a Result<(), String>),
 }
 
-/// Caches whether libvosk can be loaded from a given path without blocking the
+/// Caches whether a native library can be loaded from a given path without blocking the
 /// UI thread.
-#[derive(Default)]
-pub struct VoskProbe {
+pub struct LibraryProbe {
+    load: fn(Option<&Path>) -> Result<(), String>,
     cache: Option<(PathBuf, Result<(), String>)>,
     pending: Option<(PathBuf, oneshot::Receiver<Result<(), String>>)>,
 }
 
-impl VoskProbe {
-    /// Reports whether libvosk is available at `library_path`.
+impl LibraryProbe {
+    pub fn new(load: fn(Option<&Path>) -> Result<(), String>) -> Self {
+        Self {
+            load,
+            cache: None,
+            pending: None,
+        }
+    }
+
+    /// Reports whether the library is available at `library_path`.
     ///
-    /// Probing opens a ~25 MB native library, so it runs on a blocking worker
+    /// Probing opens a native library of many megabytes, so it runs on a blocking worker
     /// thread and notifies the UI via `on_done` when ready.
     pub fn check(
         &mut self,
@@ -35,7 +42,7 @@ impl VoskProbe {
                 Err(oneshot::error::TryRecvError::Closed) => {
                     let path = probed_path.clone();
                     self.pending = None;
-                    self.cache = Some((path, Err("Vosk probe task failed".to_owned())));
+                    self.cache = Some((path, Err("Library probe task failed".to_owned())));
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
@@ -59,10 +66,11 @@ impl VoskProbe {
         if !is_pending {
             let path = library_path.to_path_buf();
             let probe_path = path.clone();
+            let load = self.load;
             let (tx, rx) = oneshot::channel();
             tokio::task::spawn_blocking(move || {
                 let explicit = (!probe_path.as_os_str().is_empty()).then_some(probe_path.as_path());
-                let status = VoskApi::load(explicit).map(|_| ());
+                let status = load(explicit);
                 let _ = tx.send(status);
                 on_done();
             });

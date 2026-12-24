@@ -70,7 +70,7 @@ BlackHole; that route is untested.
 
 ## Speech engines
 
-**Soniox**: cloud recognition, accurate, and the only one of the two that
+**Soniox**: cloud recognition, accurate, and the only one that
 labels who is speaking and can translate as it goes. Needs an API key, which is
 kept in the operating system's keychain (Windows Credential Manager, macOS
 Keychain, Linux Secret Service) and never written to the config file. Audio
@@ -79,7 +79,13 @@ leaves your machine.
 **Vosk**: runs entirely on your computer. No account, no network, nothing
 leaves the machine. Less accurate, and no speaker labels. The engine and the
 language model are not bundled - together they are hundreds of megabytes, and
-most people only ever use one of the two providers.
+most people only ever use one provider.
+
+**Voxtral** (experimental): also runs entirely on your computer, but on the
+graphics card, and gets close to Soniox in accuracy. Writes punctuation, detects
+the language by itself, knows 13 of them. No speaker labels and no translation.
+Takes about 4.5 GB of video memory. A recent discrete card is enough; integrated
+graphics most likely cannot keep up.
 
 ### Setting up Vosk
 
@@ -99,6 +105,21 @@ Two downloads. Settings tells you whether it found each of them.
 
 Models run from about 50 MB to well over a gigabyte. The small ones load in
 seconds and are usually enough for live subtitles.
+
+### Setting up Voxtral
+
+1. **The engine library.** Take the archive for your platform from
+   [transcribe.cpp 0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0):
+   the `cpu-vulkan` one works on NVIDIA, AMD and Intel cards, on macOS it is
+   `metal`. Unpack it and point at `transcribe.dll` (`libtranscribe` elsewhere)
+   in *Settings → Speech → Library*. Keep the other files from the archive
+   beside it. Other versions are refused.
+
+2. **The model.** Download the `Q4_K_M` file, 2.8 GB, from
+   [Hugging Face](https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf)
+   and point at it in *Settings → Speech → Model*.
+
+The first start can take half a minute, later ones a few seconds.
 
 ## Saving transcripts
 

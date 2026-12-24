@@ -1,8 +1,10 @@
 use super::layout::{label, row, section, settings_grid};
 use crate::settings::KeyStorage;
 use crate::settings::languages::LanguageHint;
-use crate::settings::provider::{ProviderType, SettingsProvider, SonioxSettings, VoskSettings};
-use crate::stt::adapters::vosk::probe::{ProbeStatus, VoskProbe};
+use crate::settings::provider::{
+    ProviderType, SettingsProvider, SonioxSettings, VoskSettings, VoxtralDelay, VoxtralSettings,
+};
+use crate::stt::adapters::probe::{LibraryProbe, ProbeStatus};
 use eframe::egui::{self, Checkbox, Color32, ComboBox, Context, RichText, TextEdit, Ui};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use tokio::sync::oneshot;
 enum PickTarget {
     VoskModel,
     VoskLibrary,
+    VoxtralModel,
+    VoxtralLibrary,
 }
 
 #[derive(Default)]
@@ -28,7 +32,15 @@ impl FilePicker {
         tokio::spawn(async move {
             let handle = match target {
                 PickTarget::VoskModel => rfd::AsyncFileDialog::new().pick_folder().await,
-                PickTarget::VoskLibrary => rfd::AsyncFileDialog::new().pick_file().await,
+                PickTarget::VoskLibrary | PickTarget::VoxtralLibrary => {
+                    rfd::AsyncFileDialog::new().pick_file().await
+                }
+                PickTarget::VoxtralModel => {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Voxtral model", &["gguf"])
+                        .pick_file()
+                        .await
+                }
             };
             let _ = tx.send(handle.map(|h| h.path().to_path_buf()));
             ctx.request_repaint();
@@ -36,15 +48,17 @@ impl FilePicker {
         self.pending = Some((target, rx));
     }
 
-    fn poll(&mut self, vosk: &mut VoskSettings) {
+    fn poll(&mut self, provider: &mut SettingsProvider) {
         let Some((target, rx)) = &mut self.pending else {
             return;
         };
         match rx.try_recv() {
             Ok(Some(picked)) => {
                 match target {
-                    PickTarget::VoskModel => vosk.model_path = picked,
-                    PickTarget::VoskLibrary => vosk.library_path = picked,
+                    PickTarget::VoskModel => provider.vosk.model_path = picked,
+                    PickTarget::VoskLibrary => provider.vosk.library_path = picked,
+                    PickTarget::VoxtralModel => provider.voxtral.model_path = picked,
+                    PickTarget::VoxtralLibrary => provider.voxtral.library_path = picked,
                 }
                 self.pending = None;
             }
@@ -64,9 +78,11 @@ pub(super) fn ui_section_provider(
     ui: &mut Ui,
     settings_provider: &mut SettingsProvider,
     key_storage: &KeyStorage,
-    vosk_probe: &mut VoskProbe,
+    vosk_probe: &mut LibraryProbe,
+    voxtral_probe: &mut LibraryProbe,
     file_picker: &mut FilePicker,
 ) {
+    file_picker.poll(settings_provider);
     section(ui, None, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(
@@ -79,6 +95,11 @@ pub(super) fn ui_section_provider(
                 ProviderType::Vosk,
                 "Vosk (Offline)",
             );
+            ui.selectable_value(
+                &mut settings_provider.active_type,
+                ProviderType::Voxtral,
+                "Voxtral (Offline, GPU)",
+            );
         });
 
         ui.separator();
@@ -90,6 +111,12 @@ pub(super) fn ui_section_provider(
             ProviderType::Vosk => {
                 ui_vosk_settings(ui, &mut settings_provider.vosk, vosk_probe, file_picker)
             }
+            ProviderType::Voxtral => ui_voxtral_settings(
+                ui,
+                &mut settings_provider.voxtral,
+                voxtral_probe,
+                file_picker,
+            ),
         }
     });
 }
@@ -156,10 +183,9 @@ fn ui_soniox_settings(ui: &mut Ui, soniox: &mut SonioxSettings, key_storage: &Ke
 fn ui_vosk_settings(
     ui: &mut Ui,
     vosk: &mut VoskSettings,
-    probe: &mut VoskProbe,
+    probe: &mut LibraryProbe,
     file_picker: &mut FilePicker,
 ) {
-    file_picker.poll(vosk);
     let busy = file_picker.is_busy();
 
     settings_grid("vosk_grid").show(ui, |ui| {
@@ -218,6 +244,90 @@ fn ui_vosk_settings(
             );
         });
         ui.end_row();
+    });
+}
+
+fn ui_voxtral_settings(
+    ui: &mut Ui,
+    voxtral: &mut VoxtralSettings,
+    probe: &mut LibraryProbe,
+    file_picker: &mut FilePicker,
+) {
+    settings_grid("voxtral_grid").show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            label(ui, "Model:");
+        });
+        ui.vertical(|ui| {
+            ui_path(
+                ui,
+                &mut voxtral.model_path,
+                "",
+                "Pick the model file",
+                PickTarget::VoxtralModel,
+                file_picker,
+            );
+            ui_voxtral_model_hint(ui, &voxtral.model_path);
+        });
+        ui.end_row();
+
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            label(ui, "Library:");
+        });
+        ui.vertical(|ui| {
+            ui_path(
+                ui,
+                &mut voxtral.library_path,
+                "auto",
+                "Pick the transcribe library",
+                PickTarget::VoxtralLibrary,
+                file_picker,
+            );
+            let ctx = ui.ctx().clone();
+            let status = probe.check(&voxtral.library_path, move || ctx.request_repaint());
+            ui_engine_hint(ui, status);
+        });
+        ui.end_row();
+
+        label(ui, "Delay:");
+        ComboBox::from_id_salt("voxtral_delay")
+            .selected_text(voxtral.delay.to_string())
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for delay in VoxtralDelay::ALL {
+                    ui.selectable_value(&mut voxtral.delay, delay, delay.to_string());
+                }
+            });
+        ui.end_row();
+    });
+}
+
+fn ui_path(
+    ui: &mut Ui,
+    path: &mut PathBuf,
+    hint: &str,
+    tooltip: &str,
+    target: PickTarget,
+    file_picker: &mut FilePicker,
+) {
+    ui.horizontal(|ui| {
+        let mut text = path.display().to_string();
+        if ui
+            .add(
+                TextEdit::singleline(&mut text)
+                    .desired_width(200.0)
+                    .hint_text(hint),
+            )
+            .changed()
+        {
+            *path = PathBuf::from(text);
+        }
+        if ui
+            .add_enabled(!file_picker.is_busy(), egui::Button::new("📂"))
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            file_picker.start(target, ui.ctx().clone());
+        }
     });
 }
 
@@ -336,6 +446,48 @@ fn ui_library_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
             ui.hyperlink_to(
                 RichText::new("Get it from the Vosk releases").small(),
                 "https://github.com/alphacep/vosk-api/releases",
+            );
+        }
+    }
+}
+
+fn ui_voxtral_model_hint(ui: &mut Ui, path: &Path) {
+    let gguf = path.extension().is_some_and(|ext| ext == "gguf");
+    if gguf && path.is_file() {
+        ui.label(RichText::new("✔ Model file found").small().weak());
+        return;
+    }
+    if !path.as_os_str().is_empty() {
+        ui.label(
+            RichText::new("⚠ Not a .gguf file")
+                .small()
+                .color(Color32::from_rgb(220, 160, 60)),
+        );
+    }
+    ui.hyperlink_to(
+        RichText::new("Get a model, Q4_K_M is enough").small(),
+        "https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
+    );
+}
+
+fn ui_engine_hint(ui: &mut Ui, status: ProbeStatus<'_>) {
+    match status {
+        ProbeStatus::Checking => {
+            ui.label(RichText::new("Checking transcribe.cpp...").small().weak());
+        }
+        ProbeStatus::Ready(Ok(())) => {
+            ui.label(RichText::new("✔ transcribe.cpp found").small().weak());
+        }
+        ProbeStatus::Ready(Err(reason)) => {
+            ui.label(
+                RichText::new("⚠ transcribe.cpp not found")
+                    .small()
+                    .color(Color32::from_rgb(220, 160, 60)),
+            )
+            .on_hover_text(reason);
+            ui.hyperlink_to(
+                RichText::new("Get version 0.6.0, the cpu-vulkan archive").small(),
+                "https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0",
             );
         }
     }

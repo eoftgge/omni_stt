@@ -20,7 +20,9 @@ use crate::gui::title_bar::show_title_bar;
 use crate::gui::{Notify, theme};
 use crate::settings::provider::ProviderType;
 use crate::settings::{SettingsApp, SettingsManager};
-use crate::stt::adapters::vosk::probe::VoskProbe;
+use crate::stt::adapters::probe::LibraryProbe;
+use crate::stt::adapters::vosk::ffi::VoskApi;
+use crate::stt::adapters::voxtral::ffi::EngineApi;
 use eframe::egui::{self, Button, Margin, RichText, ScrollArea, Ui, vec2};
 use eframe::epaint::StrokeKind;
 use egui_toast::Toasts;
@@ -49,7 +51,8 @@ impl Tab {
 
 pub struct SettingsScreen {
     pub devices: MappableAvailableDevices,
-    pub vosk_probe: VoskProbe,
+    pub vosk_probe: LibraryProbe,
+    pub voxtral_probe: LibraryProbe,
     pub file_picker: FilePicker,
     pub monitors: Vec<Monitor>,
     pub tab: Tab,
@@ -59,7 +62,8 @@ impl SettingsScreen {
     pub fn new() -> Self {
         Self {
             devices: MappableAvailableDevices::from_default_host(),
-            vosk_probe: VoskProbe::default(),
+            vosk_probe: LibraryProbe::new(|path| VoskApi::load(path).map(|_| ())),
+            voxtral_probe: LibraryProbe::new(|path| EngineApi::load(path).map(|_| ())),
             file_picker: FilePicker::default(),
             monitors: Monitor::list(),
             tab: Tab::default(),
@@ -108,6 +112,7 @@ pub fn show_settings_window(
                         &mut settings.provider,
                         key_storage,
                         &mut screen.vosk_probe,
+                        &mut screen.voxtral_probe,
                         &mut screen.file_picker,
                     ),
                     Tab::Sources => ui_section_audio(ui, &mut settings.audio, &mut screen.devices),
@@ -223,6 +228,9 @@ pub(crate) fn start(
         ProviderType::Vosk if provider.vosk.model_path.as_os_str().is_empty() => {
             toasts.warn("No model path provided for Vosk!");
         }
+        ProviderType::Voxtral if provider.voxtral.model_path.as_os_str().is_empty() => {
+            toasts.warn("No model file provided for Voxtral!");
+        }
         _ => manager.switch(PendingState::Overlay),
     }
 }
@@ -231,6 +239,7 @@ fn summary(settings: &SettingsApp, devices: &MappableAvailableDevices) -> String
     let engine = match settings.provider.active_type {
         ProviderType::Soniox => "Soniox",
         ProviderType::Vosk => "Vosk",
+        ProviderType::Voxtral => "Voxtral",
     };
     let native: Vec<_> = settings
         .audio
