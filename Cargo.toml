@@ -48,7 +48,7 @@ wasapi = "0.28.0"
 tray-icon = "0.28.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.3"
+ksni = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 embed_plist = "1.2.2"
